@@ -19,6 +19,7 @@ import soundfile as sf
 
 FADE = 0.06
 SEARCH = 2.0        # 範囲の端を動かしてよい幅（秒）
+WIDEN = 8.0         # 近くに切れ目がないとき、差し替える範囲を外側へ広げてよい幅（秒）
 GUARD = 0.25        # 前の行の最後の言葉の始まりから、この秒数は歌が続いているとみなす（伸ばしの途中で切らない）
 
 
@@ -96,7 +97,17 @@ def safe_edge(t, lines, loud, side):
             gaps.append((lo, hi))
     near = [(lo, hi) for lo, hi in gaps if lo - SEARCH <= t <= hi + SEARCH]
     if not near:
-        raise SpliceError(f"{t:.1f}秒の近くに、歌の切れ目が見つかりません")
+        # 2026-11-24: A メロから B メロへ歌が続けて流れる曲で、つなぎ目の ±2 秒に切れ目がなく、修正が失敗した。
+        # 差し替える範囲を、外側（start なら前、end なら後ろ）の一番近い切れ目まで広げる（最大 8 秒）。
+        # 広げた分は作り直した曲の音になるが、その区切りの楽譜は元のままなので、同じメロディー・歌詞を歌っている
+        out_ = [(lo, hi) for lo, hi in gaps if (hi <= t + SEARCH and t - hi <= WIDEN) ] if side == "start" else \
+               [(lo, hi) for lo, hi in gaps if (lo >= t - SEARCH and lo - t <= WIDEN)]
+        if out_:
+            lo, hi = (max(out_, key=lambda g: g[1]) if side == "start" else min(out_, key=lambda g: g[0]))
+            i0, i1 = int(lo * 100), max(int(lo * 100) + 1, int(min(hi, lo + SEARCH) * 100))
+            seg = loud[i0:i1]
+            return (i0 + int(np.argmin(seg))) / 100 if len(seg) else (lo + hi) / 2
+        raise SpliceError(f"{t:.1f}秒の前後 {WIDEN:.0f} 秒に、歌の切れ目が見つかりません")
     lo, hi = min(near, key=lambda g: 0 if g[0] <= t <= g[1] else min(abs(t - g[0]), abs(t - g[1])))
     lo, hi = max(lo, t - SEARCH), min(hi, t + SEARCH)
     if hi <= lo:
@@ -122,6 +133,14 @@ def splice(orig_path, new_path, sections, out_path, orig_timing=None):
         j = i - shift
         if 0 <= j < len(lo_n):
             loud[i] += lo_n[j]
+    # 隣り合う区切り（イントロと A メロなど）は、まとめて 1 つの範囲として差し替える（その間で切らない）
+    merged = []
+    for s_, e_ in sorted(sections):
+        if merged and s_ - merged[-1][1] < 0.05:
+            merged[-1][1] = max(merged[-1][1], e_)
+        else:
+            merged.append([s_, e_])
+    sections = merged
     used = []
     out = orig.copy()
     f = int(FADE * sr)
