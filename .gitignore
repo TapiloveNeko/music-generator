@@ -1,0 +1,19 @@
+# アプリの Claude がソースコードを直すときの変更の記録（git）に入れないもの
+.venv311/
+.verify/
+separated/
+聴き比べ/
+app/_inbox/
+app/_logs/
+app/_videos/
+app/_refs/
+app/_align_cache/
+app/state.json
+app/llm_key.json
+__pycache__/
+*.pyc
+.DS_Store
+*.mp3
+*.mp4
+*.wav
+*.flac

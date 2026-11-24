@@ -1,0 +1,1108 @@
+"""曲生成アプリ（Mac 側）
+ブラウザのフォームで条件を入れる → Modal（クラウドの GPU）で YuE2 が曲を作る → 曲をブラウザ（IndexedDB）に保存する。
+できた曲には、修正の指示（「サビをもっと低く」など）を出せる。Modal で作り直し、一部分だけの修正なら元の曲に差し替える。
+サーバーは、ブラウザが曲を受け取るまでの間だけ app/_inbox/ に一時的に預かり、受け取ったら消す。
+起動: music-gen/曲生成アプリ.command をダブルクリック（または .venv311/bin/python app/server.py）
+画面（index.html）と処理（API）の両方を、この FastAPI のサーバー1つで担当する。
+"""
+import glob, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, webbrowser
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from pydantic import BaseModel
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP = os.path.join(ROOT, "app")
+WORKER = os.path.join(ROOT, "worker")   # GPU の上で動かすプログラム
+SONGS = os.path.join(APP, "_inbox")  # ブラウザに渡すまでの一時置き場
+STATE_FILE = os.path.join(APP, "state.json")
+PORT = 8765
+os.makedirs(SONGS, exist_ok=True)
+CHORD_FORCING = False   # 参考曲のコード進行を YuE2 の楽譜に差し込むか（worker/abc_chords.py）
+LOGS = os.path.join(APP, "_logs")    # Modal のログ（回ごと）
+REFS = os.path.join(APP, "_refs")    # アップロードされた参考曲（uploads/）と、その分析結果（曲ごとのフォルダ）
+REF_UPLOADS = os.path.join(REFS, "uploads")
+os.makedirs(REF_UPLOADS, exist_ok=True)
+# 参考曲として受け付けるファイル（music-separator と同じ）
+REF_EXTENSIONS = {"wav", "mp3", "flac", "m4a", "ogg", "mp4"}
+sys.dont_write_bytecode = True  # __pycache__ を作らない
+sys.path.insert(0, APP)
+import splice  # noqa: E402
+import claude_bridge  # noqa: E402
+sys.path.insert(0, WORKER)
+import abc_edit  # noqa: E402
+import align as align_lib  # noqa: E402  （辞書で読めない言葉を調べるのに使う）
+import ref_pipeline  # noqa: E402  （参考曲の分析）
+
+# 楽譜（ABC）に書くキーの名前（調号の少ない書き方）
+ABC_MAJOR = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+ABC_MINOR = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"]
+TRIES_PER_SONG = 3          # 1曲につき何回まで作るか（最初の1回を含む。キーや BPM が外れたら作り直す）
+EDIT_TRIES = 2              # 修正のときに、判定に外れたら何回まで作り直すか
+
+lock = threading.Lock()
+state = {"running": False}
+
+
+def save_state():
+    json.dump(state, open(STATE_FILE, "w"), ensure_ascii=False, indent=1)
+
+
+def set_state(**kw):
+    with lock:
+        state.update(kw)
+        save_state()
+
+
+# ---------- 自由入力の文章から、守らせる条件（キー・BPM）を読み取る ----------
+LETTER = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+JP_LETTER = {"ハ": "C", "ニ": "D", "ホ": "E", "ヘ": "F", "ト": "G", "イ": "A", "ロ": "B"}
+SHARP = ("#", "♯", "sharp", "シャープ", "嬰")
+FLAT = ("b", "♭", "flat", "フラット", "変")
+# 画面に出すキーの名前（music-separator と同じく ♭ で書く）
+DISPLAY = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"]
+ACC = r"(#|♯|b|♭|(?i:sharp|flat)|シャープ|フラット)?"
+KEY_PATTERNS = [
+    # G major / Gメジャー / E minor / Eマイナー / F#m / E♭m / Bb maj
+    re.compile(r"(?<![A-Za-z])([A-G])\s*" + ACC + r"\s*((?i:major|minor|maj|min)|メジャー|マイナー|m)(?![A-Za-z])"),
+    # ト長調 / 嬰ヘ短調 / 変ロ長調
+    re.compile(r"(嬰|変)?([ハニホヘトイロ])(長調|短調)"),
+]
+KEY_NO_SCALE = re.compile(r"(?:キー|(?i:key))\s*[:：は=]?\s*([A-G])\s*" + ACC + r"(?!\s*((?i:major|minor|maj|min)|メジャー|マイナー|m(?![A-Za-z])))")
+BPM_PATTERNS = [
+    re.compile(r"(?i:bpm|tempo)\s*[:：=は]?\s*(\d{2,3})"),
+    re.compile(r"テンポ\s*[:：=は]?\s*(\d{2,3})"),
+    re.compile(r"(\d{2,3})\s*(?i:bpm)"),
+]
+
+
+def strip_spans(text, spans):
+    """キーと BPM の部分を取り除いた文章を作る（ACE-Step の説明に「BPM・キーは説明文に入れず専用の欄で渡す」とあるため）
+    取り除く範囲は、前後のつなぎの言葉（「で」「の」「、」や英語の in / at など）まで広げる"""
+    keep = [True] * len(text)
+    for a, b in spans:
+        left = re.search(r"(?:(?i:\b(?:in|at|with)\s+(?:the\s+key\s+of\s+|a\s+tempo\s+of\s+)?)|(?:キー|調)\s*(?:は|が|を)?\s*[:：]?\s*)$", text[:a])
+        if left:
+            a = left.start()
+        right = re.match(r"\s*(?:くらい|ぐらい|前後|程度)?\s*(?:の|で|は|に)?", text[b:])
+        b += right.end()
+        for i in range(a, b):
+            keep[i] = False
+    out = "".join(c for c, k in zip(text, keep) if k)
+    out = re.sub(r"\s+([,、。.])", r"\1", out)          # 「rock , male」→「rock, male」
+    out = re.sub(r"([,、])(?:\s*[,、])+", r"\1", out)   # 「、、」→「、」
+    out = re.sub(r"[,、]\s*([。.])", r"\1", out)         # 「、。」→「。」
+    out = re.sub(r"([。.])\s*[,、。.]+", r"\1", out)
+    out = re.sub(r"^[\s,、。.]+|[\s,、]+$", "", out)
+    return re.sub(r"[ \t]{2,}", " ", out)
+
+
+def parse_prompt(text):
+    """文章からキーと BPM を読み取る。見つからなければ None（その項目は指定なし扱い）"""
+    keys = []  # (主音の番号, major/minor)
+    spans = []  # 文章から取り除く部分（キーと BPM の書かれた場所）
+    for m in KEY_PATTERNS[0].finditer(text):
+        spans.append(m.span())
+        letter, acc, sc = m.group(1), m.group(2) or "", m.group(3).lower()
+        shift = 1 if acc.lower() in SHARP else -1 if acc.lower() in FLAT else 0
+        keys.append(((LETTER[letter] + shift) % 12, "minor" if sc in ("minor", "min", "マイナー", "m") else "major"))
+    for m in KEY_PATTERNS[1].finditer(text):
+        spans.append(m.span())
+        shift = 1 if m.group(1) == "嬰" else -1 if m.group(1) == "変" else 0
+        keys.append(((LETTER[JP_LETTER[m.group(2)]] + shift) % 12, "major" if m.group(3) == "長調" else "minor"))
+    bpms = []
+    for p in BPM_PATTERNS:
+        for m in p.finditer(text):
+            bpms.append(int(m.group(1)))
+            spans.append(m.span())
+    warnings = []
+    if len(set(keys)) > 1:
+        warnings.append("キーが複数書かれています。最初に書かれた " + " / ".join(f"{DISPLAY[t]} {'メジャー' if sc == 'major' else 'マイナー'}" for t, sc in dict.fromkeys(keys)) + " のうち先頭のものを使います。")
+    if not keys and KEY_NO_SCALE.search(text):
+        warnings.append("キーの主音は書かれていますが、メジャーかマイナーかが分かりません（例:「Gメジャー」「Eマイナー」「Em」）。キーは指定なしとして扱います。")
+    bpm = None
+    if bpms:
+        bpm = bpms[0]
+        if len(set(bpms)) > 1:
+            warnings.append(f"BPMが複数書かれています。最初の {bpm} を使います。")
+        if not 60 <= bpm <= 200:
+            warnings.append(f"BPM {bpm} は対応範囲（60〜200）の外なので、BPMは指定なしとして扱います。")
+            bpm = None
+    tonic, scale = keys[0] if keys else (None, None)
+    return {"tonic": tonic, "scale": scale, "bpm": bpm, "caption": strip_spans(text, spans),
+            "key_text": f"{DISPLAY[tonic]} {'メジャー' if scale == 'major' else 'マイナー'}" if keys else None,
+            "warnings": warnings}
+
+
+# ---------- 歌詞の日本語の見出しを、英語の見出し（[Verse] [Chorus] など）に置き換える ----------
+# YuE2 の公式の例の歌詞は、[Verse] [Chorus] などの英語の見出しで書かれているため
+SECTION_NAMES = [
+    (r"イントロ", "Intro"),
+    (r"(?:Aメロ|Ａメロ|バース|ヴァース)", "Verse"),
+    (r"(?:Bメロ|Ｂメロ|プリコーラス)", "Pre-Chorus"),
+    (r"(?:大サビ|ラスサビ|落ちサビ|サビ|コーラス)", "Chorus"),
+    (r"(?:Cメロ|Ｃメロ|Dメロ|Ｄメロ|ブリッジ)", "Bridge"),
+    (r"(?:ギターソロ)", "Guitar Solo"),
+    (r"(?:間奏|インスト)", "Instrumental"),
+    (r"(?:アウトロ|エンディング)", "Outro"),
+    (r"(?:フェードアウト)", "Fade Out"),
+]
+OPEN, CLOSE = r"[\[［【「(（<＜〈]?", r"[\]］】」)）>＞〉]?"
+
+
+def convert_lyrics(text):
+    """見出しだけの行（例:「サビ」「【Aメロ2】」「(間奏)」）を [Chorus] [Verse 2] [Instrumental] などに置き換える"""
+    out = []
+    for line in text.splitlines():
+        t = line.strip()
+        for jp, en in SECTION_NAMES:
+            m = re.fullmatch(OPEN + r"\s*(?:\d+番)?\s*" + jp + r"\s*([0-9０-９]*)\s*" + CLOSE + r"[:：]?", t)
+            if m:
+                num = m.group(1).translate(str.maketrans("０１２３４５６７８９", "0123456789"))
+                line = f"[{en}{' ' + num if num else ''}]"
+                break
+        out.append(line)
+    return "\n".join(out)
+
+
+def make_job(form):
+    p = parse_prompt(form["prompt"])
+    n_songs = max(1, min(10, int(form["n_songs"])))
+    auto_lyrics = bool(form.get("auto_lyrics"))
+    key = None
+    if p["tonic"] is not None:
+        key = (ABC_MINOR if p["scale"] == "minor" else ABC_MAJOR)[p["tonic"]]
+    job = {
+        "mode": "generate",
+        "description": p["caption"] or form["prompt"],   # 曲調の指示と歌詞おまかせのもと（キーと BPM は取り除いてある）
+        "key": key, "scale": p["scale"] or "major", "bpm": p["bpm"],
+        "n_songs": n_songs, "max_tries": TRIES_PER_SONG,
+        "auto_lyrics": auto_lyrics,
+        "lyrics": "" if auto_lyrics else convert_lyrics(form["lyrics"]),
+    }
+    cfg = form.get("cfg_scale")
+    job["cfg_scale"] = 1.0 if cfg is None else max(0.0, min(20.0, round(float(cfg), 1)))   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20、初期値 1.0）
+    if form.get("melody_shift"):
+        job["melody_shift"] = max(-7, min(7, int(form["melody_shift"])))
+    ref = (form.get("reference") or "").strip()
+    if ref:
+        if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]+", ref) or not os.path.exists(os.path.join(REF_UPLOADS, ref)):
+            raise ValueError("参考曲が見つかりません。もう一度アップロードしてください")
+        job["reference"] = ref
+        job["reference_name"] = form.get("reference_name") or ref
+    return job, p
+
+
+class Cancelled(Exception):
+    pass
+
+
+def run_modal_sync(job, timeout=1800):
+    """Modal で job を動かして、終わるまで待ち、出てきたファイルの {名前: 中身} を返す（短い処理用）"""
+    tmp = tempfile.mkdtemp(prefix="music-gen-")
+    try:
+        jp = os.path.join(tmp, "job.json")
+        json.dump(job, open(jp, "w"), ensure_ascii=False)
+        p = subprocess.run([sys.executable, os.path.join(WORKER, "modal_yue2.py"), jp, tmp], cwd=WORKER,
+                           capture_output=True, timeout=timeout)
+        out = {"_stderr": (p.stdout or b"")[-2000:] + (p.stderr or b"")[-2000:]}
+        d = os.path.join(tmp, "outputs")
+        if os.path.isdir(d):
+            for f in os.listdir(d):
+                out[f] = open(os.path.join(d, f), "rb").read()
+        return out
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+ALIGN_CACHE = os.path.join(APP, "_align_cache")
+os.makedirs(ALIGN_CACHE, exist_ok=True)
+ALIGN_METHOD = "ctc25"   # 今の時間合わせのやり方の名前（worker/align.py が返す名前、index.html の TIMING_OK と同じ）
+ALIGN_LOCK = threading.Semaphore(2)   # 時間合わせは同時に 2 件まで（2026-11-17: 画面から 20 件以上が一度に来て、ほとんどが失敗した）
+
+
+def align_audio(path, lyrics, abc=None):
+    """曲の歌詞の、言葉ごとの時間を Modal で調べる。(時間の表, 一致の割合, 方法) か (None, None, None)"""
+    import base64
+    import hashlib
+    raw = open(path, "rb").read()
+    # 同じ音声・同じ歌詞の結果は保存して使い回す（順番待ちせずにすぐ返す）。やり方が変わったら（方法の名前が違えば）使わない
+    ckey = hashlib.sha256(raw + lyrics.encode()).hexdigest()[:32]
+    cpath = os.path.join(ALIGN_CACHE, ckey + ".json")
+
+    def cached():
+        if os.path.exists(cpath):
+            c = json.load(open(cpath))
+            if c.get("method") == ALIGN_METHOD:
+                return c["timing"], c["rate"], c["method"]
+        return None
+    if cached():
+        return cached()
+    job = {"mode": "align", "audio_b64": base64.b64encode(raw).decode(), "lyrics": lyrics, "abc": abc}
+    add_readings(job)
+    with ALIGN_LOCK:
+        if cached():
+            return cached()
+        files = run_modal_sync(job)
+        if "align_result.json" not in files:   # 失敗したら 1 回だけやり直す
+            print(time.strftime("%H:%M:%S"), "時間合わせに失敗したので、やり直します:", (files.get("_stderr", b"")[-300:]).decode(errors="ignore"), flush=True)
+            files = run_modal_sync(job)
+    # 原因を調べられるように、曲の音声・歌詞・途中の結果を、このプロジェクトの外の一時フォルダに残す
+    # （/tmp は Mac が自動で片付ける。ブラウザの中にしかない曲を、私が調べられるようにするため）
+    try:
+        d = os.path.join(tempfile.gettempdir(), "music-gen-align", time.strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(d, exist_ok=True)
+        shutil.copy(path, os.path.join(d, "song.mp3"))
+        open(os.path.join(d, "lyrics.txt"), "w").write(lyrics)
+        for name in ("align_result.json", "align_debug.json", "log.txt"):
+            if name in files:
+                open(os.path.join(d, name), "wb").write(files[name])
+    except Exception:
+        pass
+    if "align_result.json" not in files:
+        return None, None, None
+    r = json.loads(files["align_result.json"])
+    if r.get("lyric_timing_method") == ALIGN_METHOD:
+        json.dump({"timing": r.get("lyric_timing"), "rate": r.get("lyric_match_rate"), "method": ALIGN_METHOD},
+                  open(cpath, "w"), ensure_ascii=False)
+    return r.get("lyric_timing"), r.get("lyric_match_rate"), r.get("lyric_timing_method")
+
+
+def job_lyrics(job):
+    """ジョブの中の、Modal で時間合わせに使う歌詞を全部"""
+    out = [job.get("lyrics") or ""] + list(job.get("lyrics_list") or [])
+    out.append((job.get("song") or {}).get("lyrics") or "")
+    for op in job.get("ops") or []:
+        if isinstance(op, dict) and op.get("lyrics"):
+            out.append(op["lyrics"])
+    return [x for x in out if x]
+
+
+def add_readings(job):
+    """歌詞に辞書（MeCab + UniDic）で読めない言葉があるときだけ、その読みを Claude に聞いて job["readings"] に入れる。
+    2026-11-15: 読みがない言葉は、時間合わせで場所が決まらず、前後の言葉ごと最大 0.9 秒ずれた。
+    読めない言葉がなければ何もしない（時間は増えない）。聞けなかったときは、Modal 側で「何の音でもよい枠」として扱う"""
+    try:
+        texts = job_lyrics(job)
+        words = []
+        for t in texts:
+            words += [w for w in align_lib.unread_words(t) if w not in words]
+        if not words:
+            return
+        got = claude_bridge.readings(words, "\n\n".join(texts))
+        job["readings"] = got
+        print(time.strftime("%H:%M:%S"), f"辞書で読めない言葉: {words} → 読み: {got}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(time.strftime("%H:%M:%S"), "読めない言葉の読みを聞けませんでした:", str(e)[:200], flush=True)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def analyze_reference(path, bpm):
+    """参考曲の分析を別の処理で動かす（worker/ref_pipeline.py）。キャンセルされたら止める。(分析結果, Claude に渡す文章)"""
+    p = subprocess.Popen([sys.executable, "-u", os.path.join(WORKER, "ref_pipeline.py"), path, REFS, str(bpm or "")],
+                         cwd=WORKER, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    tail = []
+    for line in p.stdout:
+        if line.startswith("LOG "):
+            set_state(detail=line[4:].strip())
+        tail = (tail + [line])[-20:]
+        if state.get("cancel_requested"):
+            os.killpg(p.pid, signal.SIGTERM)
+            p.wait()
+            raise Cancelled()
+    if p.wait() != 0:
+        raise RuntimeError("参考曲を分析できませんでした:\n" + "".join(tail[-8:]))
+    d = os.path.join(REFS, ref_pipeline.file_id(path))
+    return json.load(open(os.path.join(d, "analysis.json"))), open(os.path.join(d, "summary.txt")).read()
+
+
+def run_job(job, folder, resume=False):
+    """Modal で動かして、終わるまで待って、曲を取り込む（別スレッドで動く）
+    Modal とのやり取りは別のプロセス（worker/modal_yue2.py）が行う。アプリを閉じても、そのプロセスは動き続け、
+    次に開いたときに、終わっていれば結果を取り込む"""
+    tmp = os.path.join(folder, "_modal")
+    try:
+        if not resume:
+            if job["mode"] == "generate" and not job.get("style"):
+                # 曲調の指示と（おまかせなら）歌詞を、Claude が書く。だめなら GPU 側の Qwen が書く
+                set_state(phase=f"{claude_bridge.writer_name()} が曲調の指示と歌詞を書いています", detail="")
+                try:
+                    if job.get("reference") and not job.get("reference_summary"):
+                        set_state(phase="参考曲を分析しています", detail="")
+                        ana, job["reference_summary"] = analyze_reference(os.path.join(REF_UPLOADS, job["reference"]), job.get("bpm"))
+                        # 参考曲の区切りごとの歌の高さ。YuE2 が書いた楽譜を、音にする前にこれに合わせる（歌い出しはド・ミ・ソに直す）
+                        import ref_analyze
+                        job["range_target"] = ref_analyze.range_target(ana)
+                        # 参考曲のコード進行（区切りの種類ごと）を、指定のキーのコード名に直して YuE2 の楽譜に差し込む
+                        # 2026-11-16: 楽譜の途中でコードを書き換えると、YuE2 が毎回違う形で楽譜を崩し、6 回とも差し込めなかったので止めている
+                        if CHORD_FORCING and job.get("key") and job.get("bpm"):
+                            import ref_analyze, abc_chords
+                            job["chord_plan"] = abc_chords.plan_names(ref_analyze.chord_plan(ana), ana.get("調性") == "minor",
+                                                                      job["key"], job.get("scale", "major"))
+                        if state.get("cancel_requested"):
+                            raise Cancelled()
+                        set_state(phase=f"{claude_bridge.writer_name()} が曲調の指示と歌詞を書いています", detail="")
+                    style, lyrics, writer, req = claude_bridge.write_song(job["description"], job["n_songs"], job.get("auto_lyrics"),
+                                                                          reference=job.get("reference_summary"))
+                    job["writer_request"] = req
+                    job["writer_output"] = {"style": style, "lyrics": lyrics}
+                    job["style"] = style
+                    if lyrics:
+                        job["lyrics_list"] = lyrics
+                    job["writer"] = writer   # 答えた AI の名前（返事に付いてきたモデル名）
+                except claude_bridge.ClaudeError as e:
+                    job["writer"] = "Qwen（Claude を使えなかったため: " + str(e)[:200] + "）"
+                if state.get("cancel_requested"):
+                    raise Cancelled()
+            add_readings(job)
+            set_state(phase="Modal に送っています", detail="")
+            os.makedirs(tmp, exist_ok=True)
+            jp = os.path.join(tmp, "job.json")
+            json.dump(job, open(jp, "w"), ensure_ascii=False)
+            # Modal に渡した内容（楽譜・歌詞・修正の操作）も残す。曲の情報はブラウザの中にしかないため、失敗したときに同じ内容で確かめ直せるように
+            os.makedirs(LOGS, exist_ok=True)
+            json.dump(job, open(os.path.join(LOGS, os.path.basename(folder) + ".job.json"), "w"), ensure_ascii=False)
+            p = subprocess.Popen([sys.executable, os.path.join(WORKER, "modal_yue2.py"), jp, tmp],
+                                 stdout=open(os.path.join(tmp, "client.log"), "w"), stderr=subprocess.STDOUT,
+                                 start_new_session=True, cwd=WORKER)
+            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Modal で生成中")
+        pid = state["pid"]
+        while pid_alive(pid):
+            if state.get("cancel_requested"):
+                set_state(phase="キャンセルしています")
+                try:
+                    os.killpg(pid, signal.SIGINT)   # Modal 側の処理も止まる
+                except OSError:
+                    pass
+                for _ in range(30):
+                    if not pid_alive(pid):
+                        break
+                    time.sleep(1)
+                raise Cancelled()
+            try:   # 子プロセスの後始末（終わっていればゾンビにしない）
+                os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                pass
+            time.sleep(1)
+        st = "COMPLETE" if os.path.exists(os.path.join(tmp, "done")) else "ERROR"
+        set_state(finished_at=time.time(), phase="結果を取り込んでいます")
+        out_dir = os.path.join(tmp, "outputs")
+        if os.path.exists(os.path.join(tmp, "log.txt")):
+            shutil.move(os.path.join(tmp, "log.txt"), os.path.join(folder, "log.txt"))
+            # 曲を画面に取り込むと一時置き場は消えるので、Modal のログは別の場所にも残す（失敗の理由を後から確かめるため）
+            os.makedirs(LOGS, exist_ok=True)
+            shutil.copy(os.path.join(folder, "log.txt"), os.path.join(LOGS, os.path.basename(folder) + ".txt"))
+        if job["mode"] == "edit":
+            take_edit(out_dir, folder)
+        else:
+            take_songs(out_dir, folder)
+        range_fail, judged_any = 0, False   # 参考曲の高さに合わず音にしなかった回数 / 判定まで進んだ曲があったか
+        if os.path.exists(os.path.join(out_dir, "generate_result.json")):
+            range_fail = json.load(open(os.path.join(out_dir, "generate_result.json"))).get("range_failures", 0)
+        if os.path.exists(os.path.join(out_dir, "results.json")):
+            judged_any = bool(json.load(open(os.path.join(out_dir, "results.json"))))
+        client_log = ""
+        if os.path.exists(os.path.join(tmp, "client.log")):
+            client_log = "".join(open(os.path.join(tmp, "client.log"), errors="replace").readlines()[-15:])
+        shutil.rmtree(tmp, ignore_errors=True)
+        s = dict(state)
+        timing = {"合計(秒)": round(time.time() - s["pushed_at"])}
+        info = json.load(open(os.path.join(folder, "settings.json")))
+        info["timing"] = timing
+        if job.get("writer"):
+            info["writer"] = job["writer"]   # 曲調の指示と歌詞を書いたのは Claude か Qwen か
+        for k in ("writer_request", "writer_output"):   # AI に渡した文と、AI が書いたもの（画面で、指示の伝わり方を見せる）
+            if job.get(k):
+                info[k] = job[k]
+        json.dump(info, open(os.path.join(folder, "settings.json"), "w"), ensure_ascii=False, indent=1)
+        got = any(f.endswith((".mp3", ".flac")) and f != "original.mp3" for f in os.listdir(folder))
+        if st == "COMPLETE" and not got:
+            # Modal は最後まで動いたが、渡せる曲がなかった（修正の指示を読み取れなかった・判定に合格しなかった など）
+            why = "判定（キー・BPM・声）に合格した曲ができませんでした。"
+            er = os.path.join(folder, "edit_result.json")
+            if os.path.exists(er):
+                r = json.load(open(er))
+                bad = [o for o in r.get("ops", []) if o.get("type") == "unsupported"]
+                if bad:
+                    why = "この修正はできませんでした: " + (bad[0].get("reason_ja") or "")
+                elif r.get("error"):
+                    why = r["error"]
+                elif r.get("reason"):
+                    why = r["reason"] if r["reason"].endswith(("。", "回")) or "\n" in r["reason"] else r["reason"] + "。"
+                elif r.get("ok") is False:
+                    why = "修正した曲が、判定（キー・BPM・声）に合格しませんでした。"
+            if range_fail:
+                why = (f"参考曲の歌の高さに合うメロディを作れませんでした（合わなかった回数: {range_fail}）。"
+                       + ("ほかの回は、判定（キー・BPM・声）に合格しませんでした。" if judged_any else ""))
+            set_state(running=False, phase="失敗", detail=why)
+        elif st != "COMPLETE":
+            msg = "Modal での処理が途中で止まりました。"
+            log = os.path.join(folder, "log.txt")
+            if os.path.exists(log):
+                msg += "\n" + "".join(open(log, errors="replace").readlines()[-15:])
+            elif client_log:
+                msg += "\n" + client_log
+            set_state(running=False, phase="失敗", detail=msg)
+        else:
+            set_state(running=False, phase="完了", detail="")
+    except Cancelled:
+        shutil.rmtree(folder, ignore_errors=True)  # 途中のファイルは残さない
+        set_state(running=False, phase="キャンセルしました", detail="", cancelled=True)
+    except Exception as e:  # noqa: BLE001
+        set_state(running=False, phase="失敗", detail=str(e))
+
+
+# ---------- できた曲の取り込み ----------
+def key_label(key, scale):
+    if not key:
+        return "キー指定なし"
+    k = key.replace("b", "♭").replace("#", "♯")
+    return f"{k}{'マイナー' if scale == 'minor' else 'メジャー'}"
+
+
+def judged_label(meta):
+    k = (meta.get("key_judged") or "").split()
+    return f"{k[0].replace('b', '♭').replace('#', '♯')}{'マイナー' if k[1] == 'minor' else 'メジャー'}" if len(k) == 2 else ""
+
+
+def take_songs(out_dir, folder):
+    """判定に合格した曲だけを取り込む。曲ごとに、修正に使う情報（楽譜・歌詞など）を同じ名前の .json に置く"""
+    if not os.path.isdir(out_dir):
+        return
+    n = 0
+    for f in sorted(os.listdir(out_dir)):
+        if not f.endswith(".json") or not f.startswith("song"):
+            continue
+        meta = json.load(open(os.path.join(out_dir, f)))
+        mp3 = os.path.join(out_dir, f[:-5] + ".mp3")
+        if not meta.get("ok") or not os.path.exists(mp3):
+            continue
+        n += 1
+        name = f"{n}曲目_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
+        shutil.move(mp3, os.path.join(folder, name + ".mp3"))
+        json.dump(meta, open(os.path.join(folder, name + ".json"), "w"), ensure_ascii=False, indent=1)
+
+
+def take_edit(out_dir, folder):
+    """修正の結果を取り込む。一部分だけの修正なら、元の曲（original.mp3）に差し替える"""
+    res_path = os.path.join(out_dir, "edit_result.json")
+    if not os.path.exists(res_path):
+        return
+    res = json.load(open(res_path))
+    json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+    # 作り直しの各回の楽譜・情報・歌声を残す（合格しなかった回も。歌い始めが指定どおりにならない原因を調べるため。2026-11-21）
+    keep = os.path.join(LOGS, os.path.basename(folder) + "_tries")
+    for f in os.listdir(out_dir):
+        if f.startswith("edit_try") and f.endswith((".json", ".mp3")):
+            os.makedirs(keep, exist_ok=True)
+            shutil.copy(os.path.join(out_dir, f), os.path.join(keep, f))
+    if not res.get("ok"):
+        return
+    meta = json.load(open(os.path.join(out_dir, res["name"] + ".json")))
+    new = os.path.join(out_dir, res["name"] + ".mp3")
+    # 歌い出しの高さは合っていて拍だけが違う言葉は、Mac の上で、その言葉の声だけを指定の拍へ動かして直す（worker/beat_fix.py。Modal は使わない）
+    if any(not r.get("合った") and r.get("_pitch_ok") for r in (meta.get("entry_check") or [])):
+        set_state(phase="歌い出しの拍を直しています")
+        try:
+            sys.path.insert(0, WORKER)
+            import beat_fix
+            reps = beat_fix.fix_song(new, meta, new)
+            if reps:
+                done_ = [f"{r_['区切り']}の「{r_['言葉']}」" for r_ in reps if r_.get("結果") == "直しました"]
+                left_ = meta.get("entry_unfixed") or []
+                note_ = ("歌い出しの拍を直しました: " + "、".join(done_)) if done_ else ""
+                if left_:
+                    note_ += ("（" if note_ else "") + "指定どおりにできなかった所があります: " + "、".join(
+                        f"{r_.get('区切り')}の「{r_.get('言葉')}」（{r_.get('高さ', '-')}・{r_.get('拍', '-')}）" for r_ in left_) + ("）" if done_ else "")
+                base_ = (res.get("summary") or "").split("（歌い始めのうち")[0]
+                res["summary"] = base_ + ("（" + note_ + "）" if note_ else "")
+                res["entry_note"] = note_
+                json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+        except Exception as e:  # noqa: BLE001
+            meta["beat_fix_error"] = str(e)[:300]
+    name = f"修正版_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
+    dst = os.path.join(folder, name + ".mp3")
+    orig = os.path.join(folder, "original.mp3")
+    secs = meta.get("splice_sections")
+    if secs and os.path.exists(orig):
+        # 差し替えた曲は FLAC で保存する（mp3 に保存し直すと、修正していない部分も少し変わるため）
+        dst = os.path.join(folder, name + ".flac")
+        tpath = os.path.join(folder, "orig_timing.json")
+        orig_timing = json.load(open(tpath)) if os.path.exists(tpath) else None
+        try:
+            r = splice.splice(orig, new, secs, dst, orig_timing)
+        except splice.SpliceError as e:
+            # 黙って曲全体の作り直しを渡したりせず、失敗として知らせる
+            res.update(ok=False, error="修正した部分だけを元の曲に差し替えられませんでした: " + str(e))
+            json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+            for f in (orig, tpath, dst):
+                if os.path.exists(f):
+                    os.remove(f)
+            return
+        meta["splice_offset"], meta["splice_used"] = r["offset"], r["sections"]
+        meta["spliced"] = True
+        # 差し替えた曲で、歌詞の時間を合わせ直す（元の曲と新しい曲が混ざっているため）
+        set_state(phase="歌詞の時間を合わせています")
+        timing, rate, method = align_audio(dst, meta["lyrics"], meta.get("abc"))
+        if timing:
+            meta["lyric_timing"], meta["lyric_match_rate"], meta["lyric_timing_method"] = timing, rate, method
+    else:
+        shutil.move(new, dst)
+        meta["spliced"] = False
+    for f in (orig, os.path.join(folder, "orig_timing.json")):
+        if os.path.exists(f):
+            os.remove(f)
+    json.dump(meta, open(os.path.join(folder, name + ".json"), "w"), ensure_ascii=False, indent=1)
+
+
+def list_runs():
+    """一時置き場にある、ブラウザがまだ受け取っていない回の一覧（生成中の回は除く）"""
+    runs = []
+    with lock:
+        busy = state.get("folder") if state.get("running") else None
+    for name in sorted(os.listdir(SONGS), reverse=True):
+        d = os.path.join(SONGS, name)
+        if not os.path.isdir(d) or name == busy:
+            continue
+        try:
+            info = json.load(open(os.path.join(d, "settings.json")))
+        except Exception:  # noqa: BLE001
+            info = {}
+        songs = []
+        for f in sorted(os.listdir(d)):
+            if f.endswith((".mp3", ".flac")) and f != "original.mp3":
+                meta = {}
+                if os.path.exists(os.path.join(d, os.path.splitext(f)[0] + ".json")):
+                    meta = json.load(open(os.path.join(d, os.path.splitext(f)[0] + ".json")))
+                songs.append({"name": f, "meta": meta})
+        edit = None
+        if os.path.exists(os.path.join(d, "edit_result.json")):
+            edit = json.load(open(os.path.join(d, "edit_result.json")))
+        runs.append({"folder": name, "settings": info, "songs": songs, "edit": edit})
+    return runs
+
+
+# ---------- API ----------
+api = FastAPI(title="曲生成アプリ", docs_url=None, redoc_url=None)
+
+
+class GenerateForm(BaseModel):
+    prompt: str
+    lyrics: str = ""
+    auto_lyrics: bool = False
+    n_songs: int
+    cfg_scale: float = 1.0     # YuE2 への指示の強さ（cfg_scale。右上の設定で 0〜20 を 0.1 刻みで選ぶ。初期値 1.0）
+    reference: str = ""        # アップロードした参考曲の番号（/reference の返事）
+    reference_name: str = ""   # 参考曲のファイル名（表示用）
+    melody_shift: int = 0      # YuE2 が書いた歌のメロディを、音にする前にキーの音階に沿って何度分動かすか（-2 = 3 度下げる）
+
+
+class ChatForm(BaseModel):
+    meta: dict             # 曲の楽譜・曲調の指示・歌詞など
+    history: list = []     # これまでの会話 [{"role": "user"|"assistant", "text": ...}]
+    message: str
+    chat_id: str = ""      # 画面の「キャンセル」で止めるための印
+
+
+class AlignForm(BaseModel):
+    lyrics: str
+    abc: str = ""
+    audio_b64: str
+
+
+class EditForm(BaseModel):
+    request: str           # 修正の指示（「サビをもっと低く」など）
+    ops: list = []         # チャットで Claude と決めた修正の操作（空なら GPU 側の Qwen が request を読み取る）
+    summary: str = ""
+    song_title: str        # 画面に出す元の曲の名前
+    meta: dict             # 元の曲の楽譜・曲調の指示・歌詞・seed など
+    audio_b64: str         # 元の曲の音声（一部分だけの修正のとき、ここに差し替える）
+    edit_root: str = ""    # 最初の曲（「回の id/曲のファイル名」）。修正した曲は、画面ではこの曲と同じ所の下に並べる
+    edit_parent: str = ""  # 直接の元になった曲（同じ書き方）
+    new_title: str = ""    # 相談でタイトルも変えたときの、新しいタイトル
+    summarized: bool = False   # request が、これまでの指示を Claude が要約したものか
+    cfg_scale: float | None = None   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20）。なければ元の曲と同じ強さ
+
+
+def error(code, msg):
+    return JSONResponse(status_code=code, content={"error": msg})
+
+
+@api.exception_handler(RequestValidationError)
+async def bad_input(request: Request, exc: RequestValidationError):
+    return error(400, "入力を確認してください: " + "; ".join(f"{'.'.join(map(str, e['loc'][1:]))} {e['msg']}" for e in exc.errors()))
+
+
+def inbox_path(*parts):
+    """一時置き場の中のパスだけを許す（../ などで外に出ようとしたら None）"""
+    p = os.path.realpath(os.path.join(SONGS, *parts))
+    return p if p.startswith(os.path.realpath(SONGS) + os.sep) else None
+
+
+@api.get("/", response_class=HTMLResponse)
+def index():
+    # ブラウザに画面を保存させない（直した画面が、再読み込みで必ず反映されるようにする）
+    return HTMLResponse(open(os.path.join(APP, "index.html"), encoding="utf-8").read(),
+                        headers={"Cache-Control": "no-store"})
+
+
+@api.get("/capabilities")
+def capabilities():
+    """できること・できないことの一覧（画面の「できること」。修正の会話の Claude も同じファイルを読む）"""
+    return JSONResponse(json.load(open(os.path.join(APP, "capabilities.json"), encoding="utf-8")), headers={"Cache-Control": "no-store"})
+
+
+@api.get("/version")
+def version():
+    """画面の版。画面はこれを定期的に見て、変わっていたら自動で読み込み直す（2026-11-17: 開きっぱなしの古い画面が、
+    新しい時間合わせのやり方を知らないまま古い時間で光らせ続け、「直った」のに画面が変わらなかった）"""
+    return {"page": os.path.getmtime(os.path.join(APP, "index.html")), "timing": ALIGN_METHOD}
+
+
+@api.get("/status")
+def status():
+    with lock:
+        return dict(state, now=time.time())
+
+
+@api.get("/runs")
+def runs():
+    return list_runs()
+
+
+@api.get("/songs/{path:path}")
+def song(path: str, download: int = 0):
+    # FileResponse は Range（Safari が音声を部分ごとに取りに来る）にも対応している
+    f = inbox_path(path)
+    if not f or not os.path.isfile(f):
+        return error(404, "not found")
+    media = "audio/mpeg" if f.endswith(".mp3") else ("audio/flac" if f.endswith(".flac") else "audio/wav")
+    if download:  # ブラウザの「ダウンロード」フォルダに保存させる
+        return FileResponse(f, media_type=media, filename=os.path.basename(f))
+    return FileResponse(f, media_type=media)
+
+
+@api.post("/ack")
+def ack(run: str):
+    # ブラウザが曲を保存し終わったので、一時置き場から消す（生成中の回は消さない）
+    d = inbox_path(run)
+    with lock:
+        busy = state.get("running") and state.get("folder") == run
+    if run and d and not busy and os.path.isdir(d):
+        shutil.rmtree(d)
+    return {"ok": True}
+
+
+@api.post("/cancel")
+def cancel():
+    with lock:
+        if not state.get("running"):
+            return error(409, "生成中ではありません")
+        if state.get("finished_at"):
+            return error(409, "もう曲ができあがっていて、受け取っている最中なのでキャンセルできません")
+        state["cancel_requested"] = True
+        save_state()
+    return {"ok": True}
+
+
+@api.post("/reference")
+async def upload_reference(request: Request):
+    """参考曲を受け取る（ファイルの中身をそのまま本文で送る。ファイル名は X-Filename に URL の形で）"""
+    from urllib.parse import unquote
+    name = unquote(request.headers.get("x-filename", ""))
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext not in REF_EXTENSIONS:
+        return error(400, "参考曲は wav / mp3 / flac / m4a / ogg / mp4 のファイルにしてください")
+    data = await request.body()
+    if not data:
+        return error(400, "ファイルが空です")
+    tmp = os.path.join(REF_UPLOADS, f"_tmp_{os.getpid()}_{time.time_ns()}.{ext}")
+    open(tmp, "wb").write(data)
+    ref = f"{ref_pipeline.file_id(tmp)}.{ext}"
+    os.replace(tmp, os.path.join(REF_UPLOADS, ref))
+    return {"ok": True, "reference": ref, "name": name}
+
+
+@api.post("/generate")
+def generate(body: GenerateForm):
+    form = body.model_dump()
+    with lock:
+        if state.get("running"):
+            return error(409, "前の生成がまだ終わっていません")
+    try:
+        job, parsed = make_job(form)
+    except Exception as e:  # noqa: BLE001
+        return error(400, f"入力を確認してください: {e}")
+    if not form["prompt"].strip():
+        return error(400, "「どんな曲を作るか」が空です")
+    if not job["auto_lyrics"] and not form["lyrics"].strip():
+        return error(400, "歌詞が空です。歌詞を書くか、「おまかせ」を選んでください")
+    key_part = (parsed["key_text"] or "キー指定なし").replace(" ", "")
+    name = time.strftime("%Y%m%d-%H%M%S") + f"_{key_part}_" + (f"BPM{job['bpm']}" if job["bpm"] else "BPM指定なし")
+    folder = os.path.join(SONGS, name)
+    os.makedirs(folder)
+    json.dump({"form": form, "parsed": parsed, "job": job}, open(os.path.join(folder, "settings.json"), "w"),
+              ensure_ascii=False, indent=1)
+    with lock:
+        state.clear()
+        state.update(running=True, folder=name, job=job, started_at=time.time(), phase="準備中")
+        save_state()
+    threading.Thread(target=run_job, args=(job, folder), daemon=True).start()
+    return {"ok": True, "folder": name}
+
+
+def fill_ref_rates(meta):
+    """前の版で作った曲の「参考曲の高さの目標」には、区切りごとの速さが入っていない。
+    保存してある参考曲の分析の中から、高さの目標がまったく同じものを探して、速さを足す（speed の reference で使う）"""
+    r = meta.get("range_target") or {}
+    if not r.get("targets") or r.get("rates"):
+        return meta
+    try:
+        import ref_analyze
+        for f in glob.glob(os.path.join(REFS, "*", "analysis.json")):
+            rt = ref_analyze.range_target(json.load(open(f)))
+            if rt and rt["targets"] == r["targets"] and rt.get("floor") == r.get("floor"):
+                meta["range_target"] = dict(r, rates=rt.get("rates") or {})
+                break
+    except Exception as e:   # noqa: BLE001
+        print("参考曲の速さを足せませんでした:", e, flush=True)
+    return meta
+
+
+@api.post("/chat")
+def chat(body: ChatForm):
+    form = body.model_dump()
+    meta = fill_ref_rates(form["meta"])
+    if not form["message"].strip():
+        return error(400, "メッセージが空です")
+    if not meta.get("abc") or not meta.get("lyrics"):
+        return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
+    claude_bridge.CANCEL.key = form.get("chat_id") or None
+    try:
+        secs = abc_edit.sections(meta["abc"])
+        return claude_bridge.chat(meta, secs, form["history"], form["message"].strip())
+    except claude_bridge.ClaudeError as e:
+        return error(503, str(e))
+    finally:
+        claude_bridge.CANCEL.key = None
+
+
+class ChatCancelForm(BaseModel):
+    chat_id: str
+
+
+@api.post("/chat_cancel")
+def chat_cancel(body: ChatCancelForm):
+    """画面の「キャンセル」: 考え中の Claude を止める"""
+    return {"stopped": claude_bridge.cancel(body.chat_id)}
+
+
+class TitleForm(BaseModel):
+    lyrics: str
+    style: str = ""
+
+
+@api.post("/title")
+def song_title(body: TitleForm):
+    """歌詞をもとに、曲のタイトルを AI に付けさせる（タイトルのない曲に、画面から自動で頼む）"""
+    if not body.lyrics.strip():
+        return error(400, "歌詞がありません")
+    try:
+        t, writer = claude_bridge.title(body.lyrics, body.style)
+        print(time.strftime("%H:%M:%S"), f"タイトル: {t}（{writer}）", flush=True)
+        return {"title": t, "writer": writer}
+    except claude_bridge.ClaudeError as e:
+        print(time.strftime("%H:%M:%S"), f"タイトル: 失敗 / {e}", flush=True)
+        return error(503, str(e))
+
+
+@api.get("/llm")
+def llm_get():
+    """歌詞を書く・修正を相談する AI の設定の状態（キーは一部だけ）"""
+    import llm_bridge
+    return dict(llm_bridge.summary(), default="Claude（この Mac の Claude Code）")
+
+
+@api.post("/align")
+def align(body: AlignForm):
+    """今ある曲の歌詞の時間を合わせる（1〜3分かかる。終わるまで返事を待たせる）"""
+    import base64
+    form = body.model_dump()
+    tmp = tempfile.mkdtemp(prefix="music-gen-")
+    try:
+        p = os.path.join(tmp, "song.mp3")
+        open(p, "wb").write(base64.b64decode(form["audio_b64"]))
+        timing, rate, method = align_audio(p, form["lyrics"], form["abc"] or None)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    n = sum(len(l.get("units", [])) for l in timing or [])
+    print(time.strftime("%H:%M:%S"), f"歌詞の時間合わせ: {'成功' if timing else '失敗'} / 方法 {method} / 一致 {rate} / 言葉 {n}", flush=True)
+    if not timing:
+        return error(500, "歌詞の時間を合わせられませんでした")
+    return {"lyric_timing": timing, "lyric_match_rate": rate, "lyric_timing_method": method}
+
+
+NAME_JA = {"intro": "イントロ", "verse": "Aメロ", "pre-chorus": "Bメロ", "chorus": "サビ", "bridge": "Cメロ", "outro": "アウトロ", "interlude": "間奏"}
+
+
+def section_labels(abc):
+    """修正の「どこの」の選択肢: 歌のある区切りだけ、[{"index", "label"}]（1番のAメロ、ラスサビ など）"""
+    secs = abc_edit.sections(abc)
+    n_chorus = sum(1 for s in secs if s[1] == "chorus")
+    out = []
+    for i, name, occ, a, b, lo, hi in secs:
+        if lo is None:   # 歌のない区切り（イントロなど）は選べない
+            continue
+        ja = NAME_JA.get(name, name)
+        if name == "chorus" and n_chorus >= 3 and occ == n_chorus:
+            label = "ラスサビ"
+        elif name in ("verse", "pre-chorus", "chorus"):
+            label = f"{occ}番の{ja}"
+        else:
+            label = ja if sum(1 for s in secs if s[1] == name) == 1 else f"{ja}（{occ}回目）"
+        out.append({"index": i, "label": label, "start": round(a), "end": round(b)})
+    return out
+
+
+class SectionsForm(BaseModel):
+    abc: str
+
+
+# ---------- 歌詞が光る動画（mp4）。「動画でダウンロード」を押したときだけ作る ----------
+VIDEOS = os.path.join(APP, "_videos")   # 作った動画（同じ曲・同じ歌詞の時間なら、作り直さずに使い回す）
+video_jobs = {}   # {番号: {"progress": 0〜1, "done": bool, "error": str}}
+
+
+class VideoForm(BaseModel):
+    audio_b64: str
+    lyric_timing: list
+    title: str = ""
+
+
+@api.post("/video")
+def video_start(body: VideoForm):
+    import base64, hashlib
+    import video as video_lib
+    audio = base64.b64decode(body.audio_b64)
+    vid = hashlib.sha1(audio + json.dumps([body.lyric_timing, body.title, 8], ensure_ascii=False).encode()).hexdigest()[:20]
+    os.makedirs(VIDEOS, exist_ok=True)
+    out = os.path.join(VIDEOS, vid + ".mp4")
+    if os.path.exists(out):
+        return {"id": vid, "done": True}
+    if vid in video_jobs and not video_jobs[vid].get("error"):
+        return {"id": vid, "done": False}
+    video_jobs[vid] = {"progress": 0.0, "done": False}
+
+    def work():
+        tmp = tempfile.mkdtemp(prefix="music-gen-video-")
+        try:
+            a = os.path.join(tmp, "audio")
+            open(a, "wb").write(audio)
+            part = os.path.join(tmp, "out.mp4")
+            video_lib.render(a, body.lyric_timing, body.title, part, lambda p: video_jobs[vid].update(progress=p))
+            os.replace(part, out)
+            video_jobs[vid]["done"] = True
+            print(time.strftime("%H:%M:%S"), "動画: できた", body.title, flush=True)
+        except Exception as e:
+            video_jobs[vid]["error"] = str(e)[:300]
+            print(time.strftime("%H:%M:%S"), "動画: 失敗", e, flush=True)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    threading.Thread(target=work, daemon=True).start()
+    return {"id": vid, "done": False}
+
+
+@api.get("/video/{vid}/status")
+def video_status(vid: str):
+    if os.path.exists(os.path.join(VIDEOS, vid + ".mp4")):
+        return {"done": True, "progress": 1.0}
+    j = video_jobs.get(vid)
+    if not j:
+        return error(404, "この動画は作られていません")
+    return {"done": j.get("done", False), "progress": round(j.get("progress", 0), 3), "error": j.get("error")}
+
+
+@api.get("/video/{vid}.mp4")
+def video_file(vid: str):
+    if not re.fullmatch(r"[0-9a-f]{20}", vid):
+        return error(400, "番号が正しくありません")
+    p = os.path.join(VIDEOS, vid + ".mp4")
+    if not os.path.exists(p):
+        return error(404, "動画がありません")
+    return FileResponse(p, media_type="video/mp4")
+
+
+class SummarizeForm(BaseModel):
+    history: list
+
+
+SUMMARY_SYSTEM = """あなたは曲生成アプリの中で、ユーザーが曲の修正について出してきた指示を要約する係です。
+渡された会話（ユーザーと修正の係の AI のやり取り）から、ユーザーがこの曲に指示してきた内容のうち、会話の最後の時点で有効なものだけを要約する。
+- 「・区切りや曲全体: 指示の中身」の形の箇条書きで、短く。日本語の敬語は不要（指示の中身だけ）
+- 取り消された指示や言い直す前の指示は入れない。ユーザーの感情的な言葉は入れず、何をどうしてほしいかだけを書く
+- 会話にない指示を足さない"""
+SUMMARY_SCHEMA = {"type": "object", "properties": {"instructions_ja": {"type": "string"}}, "required": ["instructions_ja"], "additionalProperties": False}
+
+
+@api.post("/summarize")
+def summarize(body: SummarizeForm):
+    """過去の修正の「修正の指示」を、その時点までの会話の要約に直す（画面から、要約になっていない過去の修正だけ頼む）"""
+    talk = "\n".join(("ユーザー: " if h.get("role") == "user" else "修正の係: ") + str(h.get("text", "")) for h in body.history)
+    print(time.strftime("%H:%M:%S"), f"修正の指示の要約を頼まれました（会話 {len(body.history)} 件）", flush=True)
+    if not talk.strip():
+        return error(400, "会話がありません")
+    try:
+        out, writer = claude_bridge.ask_json(SUMMARY_SYSTEM, "会話:\n" + talk, SUMMARY_SCHEMA, timeout=300)
+    except claude_bridge.ClaudeError as e:
+        return error(503, str(e))
+    print(time.strftime("%H:%M:%S"), "修正の指示の要約:", out.get("instructions_ja", "").strip().replace("\n", " ／ ")[:200], flush=True)
+    return {"instructions_ja": out.get("instructions_ja", "").strip(), "writer": writer}
+
+
+@api.post("/sections")
+def sections_list(body: SectionsForm):
+    try:
+        return {"sections": section_labels(body.abc)}
+    except Exception as e:
+        return error(400, "この曲の楽譜から区切りを読み取れませんでした: " + str(e)[:200])
+
+
+class ManualForm(BaseModel):
+    meta: dict
+    sections: list = []      # 選んだ区切りの番号
+    custom_where: str = ""   # 「どこの」のその他（自由入力）
+    what: list = []          # 今は ["vocal"] だけ
+    direction: str = ""      # "up" / "down" / ""
+    change: bool = False     # 「メロディーを変える」
+
+
+MANUAL_SYSTEM = """あなたは曲の修正画面で、ユーザーが自由入力した「どこの」（曲のどの区切りか）を、区切りの番号に直す係です。
+話し方: 日本語の敬語。手短に。
+- 渡された区切りの一覧（番号: 名前）の中から、ユーザーの文に当てはまる番号を全部選ぶ
+- 「1番の」「2番の」「最後の」などの指定があれば、それだけにする
+- 当てはまる区切りが分からない、一覧にない区切りを言っている、などで決められないときは ok を false にし、
+  reply_ja で、どの言葉が分からなかったか・どう書けばよいかを具体的に伝える
+- 返事では、ユーザーの入力と区切りのこと以外には触れない"""
+MANUAL_SCHEMA = {"type": "object", "properties": {
+    "ok": {"type": "boolean"}, "sections": {"type": "array", "items": {"type": "integer"}}, "reply_ja": {"type": "string"}},
+    "required": ["ok", "sections", "reply_ja"], "additionalProperties": False}
+
+
+@api.post("/manual")
+def manual(body: ManualForm):
+    """マニュアルの修正（どこの・何を・どうする）を、修正の操作に直す。自由入力の「どこの」だけ Claude に読ませる"""
+    f = body.model_dump()
+    meta = f["meta"]
+    if not meta.get("abc"):
+        return error(400, "この曲には修正に必要な情報（楽譜）がありません")
+    labels = section_labels(meta["abc"])
+    valid = {x["index"]: x["label"] for x in labels}
+    chosen = [int(i) for i in f["sections"] if int(i) in valid]
+    problems = []
+    if f["custom_where"].strip():
+        lst = "\n".join(f"  {x['index']}: {x['label']}" for x in labels)
+        try:
+            out, _ = claude_bridge.ask_json(MANUAL_SYSTEM, f"区切りの一覧:\n{lst}\n\nユーザーの入力: {f['custom_where'].strip()}",
+                                            MANUAL_SCHEMA, timeout=300)
+        except claude_bridge.ClaudeError as e:
+            return error(503, str(e))
+        got = [int(i) for i in out.get("sections", []) if int(i) in valid]
+        if not out.get("ok") or not got:
+            problems.append("「どこの」のその他: " + (out.get("reply_ja") or "どの区切りか分かりませんでした。"))
+        chosen += [i for i in got if i not in chosen]
+    if not chosen and not problems:
+        problems.append("「どこの」を 1 つ以上選んでください。")
+    if "vocal" not in f["what"]:
+        problems.append("「何を」を選んでください（今はボーカルだけです）。")
+    if f["direction"] not in ("up", "down", "") or not (f["direction"] or f["change"]):
+        problems.append("「どうする」を 1 つ以上選んでください。")
+    if problems:
+        return {"ok": False, "problems": problems}
+    chosen.sort()
+    how = {"up": "今より高めの位置で", "down": "今より低めの位置で"}.get(f["direction"], "")
+    summary = ("・".join(valid[i] for i in chosen) + " のボーカルのメロディーを、YuE2 に" + (how or "新しく") + "書き直させます。"
+               + ("" if how else "高さは参考曲に合わせます。" if (meta.get("range_target") or {}).get("targets") else "高さは今と同じくらいにします。")
+               + "ほかの部分はそのまま残し、変えた部分だけを元の曲に差し替えます。")
+    return {"ok": True, "ops": [{"type": "rewrite", "sections": chosen, "direction": f["direction"] or None}], "summary": summary,
+            "request": "マニュアル: " + "・".join(valid[i] for i in chosen) + " / ボーカル / "
+                       + "・".join(x for x in ({"up": "高くする", "down": "低くする"}.get(f["direction"]), "メロディーを変える" if f["change"] else None) if x)}
+
+
+@api.post("/edit")
+def edit(body: EditForm):
+    import base64
+    form = body.model_dump()
+    if not form["request"].strip():
+        return error(400, "修正の内容が空です")
+    meta = form["meta"]
+    if not meta.get("abc") or not meta.get("style") or not meta.get("lyrics"):
+        return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
+    with lock:
+        if state.get("running"):
+            return error(409, "前の生成・修正がまだ終わっていません")
+    name = time.strftime("%Y%m%d-%H%M%S") + "_修正"
+    folder = os.path.join(SONGS, name)
+    os.makedirs(folder)
+    open(os.path.join(folder, "original.mp3"), "wb").write(base64.b64decode(form["audio_b64"]))
+    if meta.get("lyric_timing"):   # 差し替える範囲の端を、元の曲の歌の切れ目に合わせるのに使う
+        json.dump(meta["lyric_timing"], open(os.path.join(folder, "orig_timing.json"), "w"), ensure_ascii=False)
+    meta = fill_ref_rates(meta)
+    keep = {k: meta.get(k) for k in ("abc", "style", "lyrics", "seed", "key", "scale", "bpm", "description", "cfg_scale", "range_target")}
+    if form["cfg_scale"] is not None:
+        keep["cfg_scale"] = max(0.0, min(20.0, round(float(form["cfg_scale"]), 1)))   # 設定の「YuE2 への指示の強さ」を、修正にも使う
+    ops = [o for o in form["ops"] if not (isinstance(o, dict) and o.get("type") == "title")]   # タイトルは曲の作り直しに関係ない
+    job = {"mode": "edit", "request": form["request"].strip(), "song": keep, "max_tries": EDIT_TRIES,
+           "ops": ops, "summary": form["summary"]}
+    settings = {"form": {"prompt": meta.get("description", ""), "edit_request": form["request"].strip(),
+                         "edit_of": form["song_title"], "edit_root": form["edit_root"], "edit_parent": form["edit_parent"],
+                         "new_title": form["new_title"].strip(), "edit_request_summarized": bool(form["summarized"])},
+                "parsed": {"key_text": key_label(meta.get("key"), meta.get("scale")), "bpm": meta.get("bpm")}, "job": {"mode": "edit"}}
+    json.dump(settings, open(os.path.join(folder, "settings.json"), "w"), ensure_ascii=False, indent=1)
+    with lock:
+        state.clear()
+        state.update(running=True, folder=name, job=job, started_at=time.time(), phase="準備中", kind="edit")
+        save_state()
+    threading.Thread(target=run_job, args=(job, folder), daemon=True).start()
+    return {"ok": True, "folder": name}
+
+
+def port_in_use():
+    with socket.socket() as s:
+        return s.connect_ex(("127.0.0.1", PORT)) == 0
+
+
+def main():
+    url = f"http://127.0.0.1:{PORT}/"
+    if port_in_use():
+        # すでにアプリが動いているときは、2つ目は起動せずに、動いている方をブラウザで開く
+        print(f"曲生成アプリはすでに動いています。ブラウザで開きます: {url}")
+        webbrowser.open(url)
+        return
+    if os.path.exists(STATE_FILE):
+        try:
+            state.update(json.load(open(STATE_FILE)))
+        except Exception:  # noqa: BLE001
+            pass
+        # アプリを閉じている間に Modal で動いていた分を、続きから待って取り込む
+        if state.get("running") and state.get("pid"):
+            threading.Thread(target=run_job, args=(state["job"], os.path.join(SONGS, state["folder"]), True),
+                             daemon=True).start()
+        elif state.get("running"):
+            state.update(running=False, phase="失敗", detail="送信前にアプリが閉じられました")
+    print(f"曲生成アプリを開きました: {url}")
+    print("このウィンドウを閉じるとアプリも止まります（Modal で生成中の分は、次に開いたときに取り込みます）")
+    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(api, host="127.0.0.1", port=PORT, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

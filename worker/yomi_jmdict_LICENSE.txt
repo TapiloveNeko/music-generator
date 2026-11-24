@@ -1,0 +1,5 @@
+yomi_jmdict.tsv.gz は、JMdict から作成したものです。
+This file uses the JMdict dictionary files. These files are the property of the Electronic Dictionary Research and Development Group (EDRDG), and are used in conformance with the Group's licence.
+JMdict is licensed under the Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0).
+https://www.edrdg.org/edrdg/licence.html
+https://www.edrdg.org/jmdict/j_jmdict.html
