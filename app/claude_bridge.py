@@ -44,6 +44,27 @@ def writer_name():
     return info["name"] if info.get("set") else "Claude"
 
 
+class _NoTmp:
+    """with の形で、決まったフォルダをそのまま使う（アプリを直せる間は、このフォルダで Claude を動かす）"""
+    def __init__(self, d):
+        self.d = d
+
+    def __enter__(self):
+        return self.d
+
+    def __exit__(self, *a):
+        return False
+
+
+DEV_NOTE = """
+
+■ アプリを直せる間（開発の効率を上げるための一時的な機能）:
+  あなたは、このアプリのフォルダのソースコードを読み・直す道具を持っている。決めごとはフォルダの CLAUDE.md（必ず守る）。
+  - ユーザーがアプリの不具合（作り直しの失敗・おかしな動き・画面の不具合など）を言ったら、ソースコードと app/_logs/ の記録を読んで原因を調べ、汎用的な直し方で直してよい。
+  - 曲の修正の相談だけなら、ソースコードは直さない。直したら reply_ja に、何が原因で、どのファイルの何を変えたかを短く書く。
+  - Modal で曲を作るコマンドは実行しない。直したことの確かめは、残っている記録で行い、確かめていないことは「確かめていない」と書く。
+"""
+
 CANCEL = threading.local()   # 今の呼び出しの印（画面の会話の 1 回ごと）
 RUNNING, CANCELLED = {}, set()
 
@@ -57,7 +78,7 @@ def cancel(key):
     return bool(p)
 
 
-def ask_json(system, prompt, schema, timeout=300, effort="medium"):
+def ask_json(system, prompt, schema, timeout=300, effort="medium", dev=False):
     """system と prompt を渡し、(schema の形の dict, 答えた AI の名前) を返す。
     設定画面で API キーが設定されていれば、その AI（llm_bridge.py）を使う。なければこの Mac の Claude Code を使う"""
     import llm_bridge
@@ -69,10 +90,19 @@ def ask_json(system, prompt, schema, timeout=300, effort="medium"):
     b = binary()
     if not b:
         raise ClaudeError("Claude Code が見つかりません")
-    cmd = [b, "-p", prompt, "--output-format", "json", "--system-prompt", system, "--tools", "",
-           "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--model", MODEL,
-           "--effort", effort, "--json-schema", json.dumps(schema, ensure_ascii=False)]
-    with tempfile.TemporaryDirectory() as d:   # このフォルダの中身を Claude に読ませないよう、空のフォルダで動かす
+    dev = dev and dev_enabled()
+    if dev:
+        # アプリを直せる間（app/dev_mode.json が true）は、このフォルダのソースコードを読み・直す道具を渡し、このフォルダで動かす。
+        # 決めごとはこのフォルダの CLAUDE.md（Claude Code が読む）
+        cmd = [b, "-p", prompt, "--output-format", "json", "--system-prompt", system, "--allowedTools", DEV_TOOLS,
+               "--permission-mode", "acceptEdits", "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "project",
+               "--model", MODEL, "--effort", "high", "--json-schema", json.dumps(schema, ensure_ascii=False)]
+        timeout = max(timeout, 1800)
+    else:
+        cmd = [b, "-p", prompt, "--output-format", "json", "--system-prompt", system, "--tools", "",
+               "--strict-mcp-config", "--no-session-persistence", "--setting-sources", "", "--model", MODEL,
+               "--effort", effort, "--json-schema", json.dumps(schema, ensure_ascii=False)]
+    with (_NoTmp(REPO) if dev else tempfile.TemporaryDirectory()) as d:   # ふだんは、このフォルダの中身を Claude に読ませないよう、空のフォルダで動かす
         try:
             # stdin は渡さない（呼び出し元の入力が Claude への文に混ざらないように）
             # 画面の「キャンセル」で止められるように、呼び出しの印（CANCEL.key）ごとに動いている Claude Code を覚えておく
@@ -439,7 +469,7 @@ def capabilities_text():
             "\n- 「できない」ものを頼まれたら、できないとはっきり言い、一覧の理由を伝える。できるふりをして別の操作に置き換えない。\n")
 
 
-def chat(meta, sections, history, message):
+def chat(meta, sections, history, message, dev=None):
     """meta: 曲の情報 / sections: 楽譜の区切り / history: [{"role": "user"|"assistant", "text": ...}]"""
     try:
         import abc_edit
@@ -478,7 +508,8 @@ def chat(meta, sections, history, message):
 {talk or '（なし）'}
 
 ユーザーの新しい発言: {message}"""
-    out, writer = ask_json(CHAT_SYSTEM + capabilities_text() + song_info, prompt, CHAT_SCHEMA, timeout=300)
+    dev = dev_enabled() if dev is None else (dev and dev_enabled())
+    out, writer = ask_json(CHAT_SYSTEM + (DEV_NOTE if dev else "") + capabilities_text() + song_info, prompt, CHAT_SCHEMA, timeout=300, dev=dev)
     out.setdefault("reply_ja", ""); out.setdefault("ops", []); out.setdefault("ready", False); out.setdefault("details", []); out.setdefault("go", False); out.setdefault("instructions_ja", "")
     out["writer"] = writer
     return out
@@ -568,44 +599,3 @@ def dev_enabled():
         return bool(json.load(open(DEV_FILE)).get("enabled"))
     except Exception:  # noqa: BLE001
         return False
-
-
-def dev_chat(message, session_id=None, timeout=1800):
-    """アプリの Claude に、このフォルダ（REPO）の中だけでソースコードを読ませ、直させる。
-    決めごとは REPO/CLAUDE.md（Claude Code が自動で読む）。会話は session_id で続ける。
-    戻り値: (返事, session_id)"""
-    if not dev_enabled():
-        raise ClaudeError("アプリを直す機能は止められています（app/dev_mode.json）")
-    b = binary()
-    if not b:
-        raise ClaudeError("Claude Code が見つかりません")
-    import uuid
-    first = not session_id
-    session_id = session_id or str(uuid.uuid4())
-    cmd = [b, "-p", message, "--output-format", "json", "--model", MODEL, "--effort", "high",
-           "--allowedTools", DEV_TOOLS, "--permission-mode", "acceptEdits", "--setting-sources", "project",
-           "--append-system-prompt", "あなたは曲生成アプリの中で動いている Claude です。このフォルダ（" + REPO + "）の外のファイルには触れないでください。"
-           "Modal で曲を作るコマンドは、ユーザーに頼まれない限り実行しないでください。返事は日本語・です/ます調で、何を変えたか（ファイル名と中身）を最後にまとめてください。"]
-    cmd += ["--session-id", session_id] if first else ["--resume", session_id]
-    key = getattr(CANCEL, "key", None)
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=REPO, stdin=subprocess.DEVNULL)
-    if key:
-        RUNNING[key] = p
-    try:
-        so, se = p.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        p.kill(); p.communicate()
-        raise ClaudeError("Claude の返事が時間内に来ませんでした")
-    finally:
-        if key:
-            RUNNING.pop(key, None)
-    if key and key in CANCELLED:
-        CANCELLED.discard(key)
-        raise ClaudeError("キャンセルしました")
-    try:
-        out = json.loads(so)
-    except Exception:
-        raise ClaudeError("Claude を呼び出せませんでした: " + (se or so)[-300:])
-    if out.get("is_error"):
-        raise ClaudeError("Claude がエラーを返しました: " + str(out.get("result"))[-300:])
-    return out.get("result") or "", out.get("session_id") or session_id

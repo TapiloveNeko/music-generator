@@ -787,13 +787,21 @@ def chat(body: ChatForm):
     if not meta.get("abc") or not meta.get("lyrics"):
         return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
     claude_bridge.CANCEL.key = form.get("chat_id") or None
+    dev = claude_bridge.dev_enabled() and not state.get("running")   # 曲を作っている間は、ソースコードを直させない（途中で起動し直さないため）
+    if dev:
+        git("add", "-A"); git("commit", "-qm", "アプリの Claude が直す前の状態")
     try:
         secs = abc_edit.sections(meta["abc"])
-        return claude_bridge.chat(meta, secs, form["history"], form["message"].strip())
+        out = claude_bridge.chat(meta, secs, form["history"], form["message"].strip(), dev=dev)
+        if not dev:
+            return out
     except claude_bridge.ClaudeError as e:
+        if dev:
+            git("checkout", "--", "."); git("clean", "-fdq")   # 途中で止まったら、書きかけの変更は残さない
         return error(503, str(e))
     finally:
         claude_bridge.CANCEL.key = None
+    return dict(out, **dev_commit("アプリの Claude の修正: " + form["message"].strip()[:60]))
 
 
 class ChatCancelForm(BaseModel):
@@ -821,46 +829,24 @@ def restart_soon():
     subprocess.Popen(["/bin/sh", "-c", cmd], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-class DevForm(BaseModel):
-    message: str
-    session_id: str = ""
-    chat_id: str = ""
+def dev_commit(label):
+    """アプリの Claude が変えたファイルを記録し、画面に出す情報を返す（.py を変えたらアプリを起動し直す）"""
+    git("add", "-A")
+    changed = [l for l in git("diff", "--cached", "--name-only").stdout.splitlines() if l]
+    if not changed:
+        return {"changed": []}
+    diff = git("diff", "--cached").stdout[:30000]
+    git("commit", "-qm", label)
+    restart = any(f.endswith(".py") for f in changed)
+    if restart:
+        restart_soon()
+    return {"changed": changed, "diff": diff, "commit": git("rev-parse", "HEAD").stdout.strip(),
+            "restart": restart, "reload": any(f.endswith(".html") for f in changed)}
 
 
 @api.get("/dev_status")
 def dev_status():
     return {"enabled": claude_bridge.dev_enabled()}
-
-
-@api.post("/dev_chat")
-def dev_chat(body: DevForm):
-    if not claude_bridge.dev_enabled():
-        return error(403, "アプリを直す機能は止められています")
-    if state.get("running"):
-        return error(409, "曲を作っている間は、アプリを直せません（終わってからもう一度送ってください）")
-    # 直す前の状態を記録する（あとで「元に戻す」ため）
-    git("add", "-A"); git("commit", "-qm", "アプリの Claude が直す前の状態")
-    before = git("rev-parse", "HEAD").stdout.strip()
-    claude_bridge.CANCEL.key = body.chat_id or None
-    try:
-        reply, sid = claude_bridge.dev_chat(body.message.strip(), body.session_id or None)
-    except claude_bridge.ClaudeError as e:
-        git("checkout", "--", "."); git("clean", "-fdq")   # 途中で止まったら、書きかけの変更は残さない
-        return error(503, str(e))
-    finally:
-        claude_bridge.CANCEL.key = None
-    git("add", "-A")
-    changed = [l for l in git("diff", "--cached", "--name-only").stdout.splitlines() if l]
-    commit, diff = None, ""
-    if changed:
-        diff = git("diff", "--cached").stdout[:30000]
-        git("commit", "-qm", "アプリの Claude の修正: " + body.message.strip()[:60])
-        commit = git("rev-parse", "HEAD").stdout.strip()
-    needs_restart = any(f.endswith(".py") for f in changed)
-    if needs_restart:
-        restart_soon()
-    return {"reply": reply, "session_id": sid, "changed": changed, "diff": diff, "commit": commit, "before": before,
-            "restart": needs_restart, "reload": any(f.endswith(".html") for f in changed)}
 
 
 class DevRevertForm(BaseModel):
