@@ -184,7 +184,10 @@
   .msg.user { align-self: flex-end; background: var(--secondary); }
   .msg.ai { align-self: flex-start; background: rgba(0,0,0,.3); }
   .msg.wait { opacity: .6; animation: pulse 2s ease-in-out infinite; }
-  .msg.wait-row { align-self: flex-start; display: flex; gap: .6rem; align-items: center; }
+  .msg.wait-box { display: flex; align-items: center; gap: 1.2rem; }
+  .msg.wait-box .wait-text { opacity: .6; animation: pulse 2s ease-in-out infinite; }
+  .wait-cancel { background: none; border: 1px solid rgba(255,255,255,.35); color: inherit; border-radius: 6px; padding: .3rem 1rem; font-size: 1.2rem; cursor: pointer; flex: none; }
+  .wait-cancel:hover { background: rgba(255,255,255,.1); }
   .msg-note { font-size: .8em; opacity: .7; margin-top: .3rem; }
   .msg.cancelled { opacity: .55; }
   .chat-row { display: flex; gap: .75rem; align-items: flex-end; }
@@ -457,11 +460,11 @@ function devRender() {
     box.appendChild(d);
   });
   if (devBusy) {
-    const row = document.createElement("div"); row.className = "wait-row msg"; row.style.background = "none"; row.style.padding = "0";
-    const w = document.createElement("div"); w.className = "msg ai wait"; w.textContent = "Claude がソースコードを読んで直しています…（数分かかることがあります）";
-    const c = document.createElement("button"); c.className = "btn-sub"; c.type = "button"; c.textContent = "キャンセル";
+    const w = document.createElement("div"); w.className = "msg ai wait-box";
+    const t = document.createElement("span"); t.className = "wait-text"; t.textContent = "Claude がソースコードを読んで直しています…（数分かかることがあります）";
+    const c = document.createElement("button"); c.className = "wait-cancel"; c.type = "button"; c.textContent = "キャンセル";
     c.onclick = () => { if (devId) fetch("/chat_cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({chat_id: devId})}).catch(() => {}); if (devCtl) devCtl.abort(); };
-    row.appendChild(w); row.appendChild(c); box.appendChild(row);
+    w.appendChild(t); w.appendChild(c); box.appendChild(w);
   }
   box.scrollTop = box.scrollHeight;
 }
@@ -1412,12 +1415,12 @@ function renderChat(r, x) {
     box.appendChild(d);
   });
   if (chatBusy) {
-    const row = document.createElement("div"); row.className = "wait-row msg";
-    row.style.background = "none"; row.style.padding = "0";
-    const w = document.createElement("div"); w.className = "msg ai wait"; w.textContent = "Claude が考えています…";
-    const c = document.createElement("button"); c.className = "btn-sub"; c.type = "button"; c.textContent = "キャンセル";
+    // 考え中の吹き出しの中に、キャンセルを小さく置く
+    const w = document.createElement("div"); w.className = "msg ai wait-box";
+    const t = document.createElement("span"); t.className = "wait-text"; t.textContent = "Claude が考えています…";
+    const c = document.createElement("button"); c.className = "wait-cancel"; c.type = "button"; c.textContent = "キャンセル";
     c.onclick = () => cancelChat(r, x);
-    row.appendChild(w); row.appendChild(c); box.appendChild(row);
+    w.appendChild(t); w.appendChild(c); box.appendChild(w);
   }
   box.scrollTop = box.scrollHeight;
 }
