@@ -257,3 +257,4 @@ def render(audio_path, timing, title, out_path, progress=None):
         raise
     if progress:
         progress(1.0)
+# アプリを直す機能の確かめで足した行
