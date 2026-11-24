@@ -184,7 +184,10 @@ Available operations:
   ONLY when the user explicitly mentions the key (キー). For "lower/higher overall" without saying melody or key, use new_melody with range part all (semitones -2 or 2)
   (this path cannot ask back, and the key is the user's absolute condition).
 - {{"type": "tempo", "bpm": N}}  change the tempo of the whole song.
-- {{"type": "style", "style": "<full new English style prompt>"}}  change the sound, instruments, voice character or mood.
+- {{"type": "style", "style": "<full new English style prompt>", "sections": [indexes]}}  change the sound, instruments, voice character or mood.
+  With "sections", only those sections get the new style (the song is rendered again and only those sections are spliced into the original). Without it, the whole song.
+  "Where" (sections) and "what" (op type) are independent: any op with sections changes only those sections, including sections without vocals (intro, interlude, outro).
+  rewrite of a section without vocals rewrites its instrument melody and chords.
   Start from the current style prompt and change only what the user asked. Keep the words consistent:
   e.g. for a female voice, remove male-only words such as "baritone" and describe a female range instead.
 - {{"type": "lyrics", "lyrics": "<the FULL new lyrics of the whole song, every section, not only the changed part>"}}  change words. Keep every section tag, the number of lines in each section

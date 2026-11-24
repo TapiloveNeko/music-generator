@@ -469,6 +469,8 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
             log(f"書き直し {name}: 速さの目標 {target_rate:.1f} 音/秒（{basis}）で書かせる（小節 {shape['bars']}・1 小節の音 {shape.get('bar_notes')}）"
                 + (f"・音の高さ {shape.get('pitch_lo')}〜{shape.get('pitch_hi')}（MIDI）" if shape.get("pitch_hi") else ""))
         got = None
+        # 2026-11-24: 歌のない区切りは「何を変えるか」が歌のメロディーではないだけで、同じ書き直しの仕組みで扱う（イントロ専用の仕組みは作らない）
+        instrumental = idx not in cur
         for k in range(REWRITE_TRIES):
             seed = random.randrange(2 ** 31)
             req = p._request(style, lyrics, cot="full", seed=seed, cfg_scale=cfg)
@@ -484,6 +486,13 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
                 nbars = _bar_count(blk)
                 cand = abc_edit.fix_broken_ties("\n".join(lines[:a] + blk + lines[b:]))
                 abc_tools.parse(cand)
+                if instrumental:
+                    # 歌のない区切り（イントロ・間奏・アウトロ）: 歌の高さ・速さの判定はない。楽器のメロディーとコードを YuE2 が書き直したものを使う
+                    log(f"書き直し {name}（{k + 1}回目）: 歌のない区切りを書き直しました / 小節 {nbars}（元 {bars}）")
+                    got = (cand, blk, "歌のない区切り", k + 1)
+                    if nbars != bars:
+                        times["rewrite_bars_changed"] = True
+                    break
                 v = abc_edit._vocal_by_section(cand).get(idx)
                 if not v:
                     log(f"書き直し {name}（{k + 1}回目）: 歌の音がない")
@@ -1393,8 +1402,12 @@ def apply_ops(song, ops):
             abc = abc_edit.set_tempo(abc, bpm)
             whole = True
         elif t == "style":
+            # 区切り（sections）を指定されたら、新しい曲調で曲全体を作り、その区切りだけを元の曲に差し替える。指定がなければ曲全体
             style = op.get("style") or style
-            whole = True
+            if op.get("sections"):
+                changed.update(int(i) for i in op["sections"])
+            else:
+                whole = True
         elif t == "lyrics":
             new = _merge_lyrics(lyrics, op.get("lyrics") or lyrics)
             changed.update(_changed_lyric_sections(lyrics, new, abc))
@@ -1459,6 +1472,9 @@ def edit(job):
     if any(o.get("type") == "unsupported" for o in ops):
         json.dump({"ok": False, "ops": ops, "summary": summary}, open(f"{OUT}/edit_result.json", "w"), ensure_ascii=False, indent=1)
         return
+    # 「どこを（sections）」と「何を（op の種類）」は別々に指定できる。メロディーを作り直す指定に区切りがあれば、その区切りの書き直しにする
+    ops = [dict(type="rewrite", sections=o["sections"], direction=o.get("direction") or "none") if o.get("type") == "new_melody" and o.get("sections") else o
+           for o in ops]
     try:
         abc, style, lyrics, key, scale, bpm, changed, new_melody, rng = apply_ops(song, ops)
     except ValueError as e:
