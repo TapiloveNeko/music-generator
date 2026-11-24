@@ -806,6 +806,82 @@ def chat_cancel(body: ChatCancelForm):
     return {"stopped": claude_bridge.cancel(body.chat_id)}
 
 
+# ---------- アプリを直す（アプリの Claude がソースコードを直す。app/dev_mode.json で止められる） ----------
+REPO = os.path.dirname(APP)
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True)
+
+
+def restart_soon():
+    """書き換えたソースコードを使うため、少し待ってからアプリを起動し直す（ブラウザは開かない）"""
+    py = sys.executable
+    cmd = f"sleep 1.5; kill {os.getpid()}; sleep 1.5; cd {json.dumps(REPO)} && MG_NO_BROWSER=1 nohup {json.dumps(py)} app/server.py >> app/_logs/server_restart.log 2>&1 &"
+    subprocess.Popen(["/bin/sh", "-c", cmd], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class DevForm(BaseModel):
+    message: str
+    session_id: str = ""
+    chat_id: str = ""
+
+
+@api.get("/dev_status")
+def dev_status():
+    return {"enabled": claude_bridge.dev_enabled()}
+
+
+@api.post("/dev_chat")
+def dev_chat(body: DevForm):
+    if not claude_bridge.dev_enabled():
+        return error(403, "アプリを直す機能は止められています")
+    if state.get("running"):
+        return error(409, "曲を作っている間は、アプリを直せません（終わってからもう一度送ってください）")
+    # 直す前の状態を記録する（あとで「元に戻す」ため）
+    git("add", "-A"); git("commit", "-qm", "アプリの Claude が直す前の状態")
+    before = git("rev-parse", "HEAD").stdout.strip()
+    claude_bridge.CANCEL.key = body.chat_id or None
+    try:
+        reply, sid = claude_bridge.dev_chat(body.message.strip(), body.session_id or None)
+    except claude_bridge.ClaudeError as e:
+        git("checkout", "--", "."); git("clean", "-fdq")   # 途中で止まったら、書きかけの変更は残さない
+        return error(503, str(e))
+    finally:
+        claude_bridge.CANCEL.key = None
+    git("add", "-A")
+    changed = [l for l in git("diff", "--cached", "--name-only").stdout.splitlines() if l]
+    commit, diff = None, ""
+    if changed:
+        diff = git("diff", "--cached").stdout[:30000]
+        git("commit", "-qm", "アプリの Claude の修正: " + body.message.strip()[:60])
+        commit = git("rev-parse", "HEAD").stdout.strip()
+    needs_restart = any(f.endswith(".py") for f in changed)
+    if needs_restart:
+        restart_soon()
+    return {"reply": reply, "session_id": sid, "changed": changed, "diff": diff, "commit": commit, "before": before,
+            "restart": needs_restart, "reload": any(f.endswith(".html") for f in changed)}
+
+
+class DevRevertForm(BaseModel):
+    commit: str
+
+
+@api.post("/dev_revert")
+def dev_revert(body: DevRevertForm):
+    """アプリの Claude の 1 回分の修正を取り消す（取り消したことも記録に残す）"""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", body.commit or ""):
+        return error(400, "取り消す修正が分かりません")
+    files = [l for l in git("show", "--name-only", "--format=", body.commit).stdout.splitlines() if l]
+    r = git("revert", "--no-edit", body.commit)
+    if r.returncode != 0:
+        git("revert", "--abort")
+        return error(409, "取り消せませんでした（あとの修正と重なっています）: " + (r.stderr or r.stdout)[-300:])
+    if any(f.endswith(".py") for f in files):
+        restart_soon()
+    return {"ok": True, "restart": any(f.endswith(".py") for f in files), "reload": any(f.endswith(".html") for f in files)}
+
+
 class TitleForm(BaseModel):
     lyrics: str
     style: str = ""
@@ -1100,7 +1176,8 @@ def main():
             state.update(running=False, phase="失敗", detail="送信前にアプリが閉じられました")
     print(f"曲生成アプリを開きました: {url}")
     print("このウィンドウを閉じるとアプリも止まります（Modal で生成中の分は、次に開いたときに取り込みます）")
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    if not os.environ.get("MG_NO_BROWSER"):   # アプリを直したあとの起動し直しでは、ブラウザを開かない
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(api, host="127.0.0.1", port=PORT, log_level="warning")
 
 

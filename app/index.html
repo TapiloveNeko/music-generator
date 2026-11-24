@@ -41,6 +41,13 @@
   .set-panel .hint { margin-top: .8rem; }
   .cap-panel { width: min(640px, calc(100% - 3.2rem)); }
   .cap-panel h3 { margin-top: 1.6rem; }
+  .dev-panel { width: min(720px, calc(100% - 3.2rem)); }
+  .dev-log { display: flex; flex-direction: column; gap: .8rem; margin: 1rem 0; }
+  .dev-log .msg { white-space: pre-wrap; }
+  .dev-log details { margin-top: .6rem; font-size: 1.1rem; }
+  .dev-log pre { white-space: pre-wrap; word-break: break-all; max-height: 30rem; overflow: auto; background: rgba(0,0,0,.35); padding: .8rem; border-radius: 6px; }
+  .dev-row { display: flex; gap: .6rem; align-items: flex-end; }
+  .dev-row textarea { flex: 1; min-height: 6rem; }
   .cap-item { display: flex; gap: .8rem; align-items: flex-start; padding: .6rem 0; border-top: 1px solid rgba(255,255,255,.08); font-size: 1.3rem; line-height: 1.6; }
   .cap-badge { flex: none; border-radius: 6px; padding: .1rem .6rem; font-size: 1.15rem; white-space: nowrap; margin-top: .15rem; }
   .cap-ok { background: rgba(46,204,113,.2); color: #7ee2a8; }
@@ -243,6 +250,14 @@
 <button id="menuBtn" class="fixed left-4 md:left-6 z-20 w-[44px] h-[44px] flex flex-col justify-center items-center gap-[5px] rounded-[10px] bg-black/40 backdrop-blur-[10px] border border-white/20 cursor-pointer md:hover:bg-black/60" style="top: calc(env(safe-area-inset-top, 0px) + 1.6rem)" aria-label="曲一覧を開く"><span class="block w-[20px] h-[2px] rounded-full bg-white"></span><span class="block w-[20px] h-[2px] rounded-full bg-white"></span><span class="block w-[20px] h-[2px] rounded-full bg-white"></span></button>
 <button id="setBtn" class="fixed z-20 w-[44px] h-[44px] flex justify-center items-center rounded-[10px] bg-black/40 backdrop-blur-[10px] border border-white/20 cursor-pointer md:hover:bg-black/60 text-white text-[2rem] leading-none" style="top: calc(env(safe-area-inset-top, 0px) + 1.6rem); right: 1.6rem" aria-label="設定を開く">⚙</button>
 <button id="capBtn" class="fixed z-20 h-[44px] px-4 flex justify-center items-center rounded-[10px] bg-black/40 backdrop-blur-[10px] border border-white/20 cursor-pointer md:hover:bg-black/60 text-white text-[1.3rem]" style="top: calc(env(safe-area-inset-top, 0px) + 1.6rem); right: calc(1.6rem + 44px + 0.8rem)" aria-label="できることを開く">できること</button>
+<button id="devBtn" class="fixed z-20 h-[44px] px-4 flex justify-center items-center rounded-[10px] bg-black/40 backdrop-blur-[10px] border border-white/20 cursor-pointer md:hover:bg-black/60 text-white text-[1.3rem]" style="top: calc(env(safe-area-inset-top, 0px) + 1.6rem); right: calc(1.6rem + 44px + 0.8rem + 11rem)" aria-label="アプリを直すを開く" hidden>アプリを直す</button>
+<div id="devPanel" class="set-panel dev-panel" role="dialog" aria-label="アプリを直す" hidden>
+  <div class="set-head"><h2>アプリを直す</h2><button id="devClose" type="button" aria-label="アプリを直すを閉じる">×</button></div>
+  <div class="hint">アプリの Claude が、このアプリのソースコードを読んで直します。直すたびに前の状態を記録するので、「この修正を取り消す」で元に戻せます。曲を作っている間は使えません。</div>
+  <div id="devLog" class="dev-log"></div>
+  <div class="dev-row"><textarea id="devIn" placeholder="ゆったりにしたのに早口になる。原因を調べて直して"></textarea>
+    <div style="display:flex;flex-direction:column;gap:.4rem"><button class="btn-sub" id="devSend" type="button">送る</button><button class="btn-sub" id="devNew" type="button">新しい相談</button></div></div>
+</div>
 <div id="capPanel" class="set-panel cap-panel" role="dialog" aria-label="できること" hidden>
   <div class="set-head"><h2>できること</h2><button id="capClose" type="button" aria-label="できることを閉じる">×</button></div>
   <div class="hint">確かめ済み = 実際に曲を作って指示どおりになったもの。まだ試していない = 仕組みはあるが、失敗することがあるもの。<br>
@@ -399,12 +414,12 @@ const cfgScale = () => cfgClamp($("cfg_scale").value);
 $("cfg_range").addEventListener("input", () => setCfg($("cfg_range").value));
 $("cfg_scale").addEventListener("change", () => setCfg($("cfg_scale").value));
 $("cfgReset").onclick = () => setCfg(1);
-const setSettings = open => { $("setPanel").hidden = !open; $("setBack").hidden = !open; if (open) $("capPanel").hidden = true; };
+const setSettings = open => { $("setPanel").hidden = !open; $("setBack").hidden = !open; if (open) { $("capPanel").hidden = true; $("devPanel").hidden = true; } };
 // できること（app/capabilities.json。修正の会話の Claude も同じファイルを読む）
 async function setCaps(open) {
   $("capPanel").hidden = !open; $("setBack").hidden = !open;
   if (!open) return;
-  $("setPanel").hidden = true;
+  $("setPanel").hidden = true; $("devPanel").hidden = true;
   try {
     const c = await (await fetch("/capabilities")).json();
     const word = {ok: "確かめ済み", untested: "まだ試していない", no: "できない"};
@@ -416,12 +431,95 @@ async function setCaps(open) {
       `<div class="hint">最終更新: ${esc(c.updated || "")}</div>`;
   } catch (e) { $("capList").innerHTML = `<div class="hint">一覧を読み込めませんでした: ${esc(e.message)}</div>`; }
 }
+// ---------- アプリを直す（アプリの Claude がソースコードを直す。止めるときは app/dev_mode.json の enabled を false に） ----------
+const DEV_KEY = "music-gen:dev";
+let dev = {session: "", log: []}, devBusy = false, devCtl = null, devId = null;
+try { dev = Object.assign(dev, JSON.parse(localStorage.getItem(DEV_KEY) || "{}")); } catch (e) {}
+const devSave = () => { try { localStorage.setItem(DEV_KEY, JSON.stringify(dev)); } catch (e) {} };
+fetch("/dev_status").then(r => r.json()).then(j => { $("devBtn").hidden = !j.enabled; }).catch(() => {});
+function devRender() {
+  const box = $("devLog");
+  box.innerHTML = dev.log.length ? "" : '<div class="hint">直してほしいことを書いてください。</div>';
+  dev.log.forEach((m, i) => {
+    const d = document.createElement("div");
+    d.className = "msg " + (m.role === "user" ? "user" : "ai");
+    d.textContent = m.text;
+    if (m.changed && m.changed.length) {
+      const det = document.createElement("details");
+      det.innerHTML = `<summary>変えたファイル: ${esc(m.changed.join("、"))}</summary><pre>${esc(m.diff || "")}</pre>`;
+      d.appendChild(det);
+      if (m.commit && !m.reverted) {
+        const b = document.createElement("button"); b.className = "btn-sub"; b.type = "button"; b.textContent = "この修正を取り消す";
+        b.onclick = () => devRevert(i); d.appendChild(document.createElement("br")); d.appendChild(b);
+      }
+      if (m.reverted) { const n = document.createElement("div"); n.className = "msg-note"; n.textContent = "この修正は取り消しました"; d.appendChild(n); }
+    }
+    box.appendChild(d);
+  });
+  if (devBusy) {
+    const row = document.createElement("div"); row.className = "wait-row msg"; row.style.background = "none"; row.style.padding = "0";
+    const w = document.createElement("div"); w.className = "msg ai wait"; w.textContent = "Claude がソースコードを読んで直しています…（数分かかることがあります）";
+    const c = document.createElement("button"); c.className = "btn-sub"; c.type = "button"; c.textContent = "キャンセル";
+    c.onclick = () => { if (devId) fetch("/chat_cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({chat_id: devId})}).catch(() => {}); if (devCtl) devCtl.abort(); };
+    row.appendChild(w); row.appendChild(c); box.appendChild(row);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+async function waitRestart(reload) {
+  // アプリが起動し直すのを待つ（止まる → 動き出す）
+  await new Promise(r => setTimeout(r, 4000));
+  for (let i = 0; i < 60; i++) {
+    try { const r = await fetch("/dev_status"); if (r.ok) break; } catch (e) {}
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  if (reload) location.reload();
+}
+async function devSend() {
+  const text = $("devIn").value.trim();
+  if (!text || devBusy) return;
+  $("devIn").value = "";
+  dev.log.push({role: "user", text}); devSave();
+  devBusy = true; devCtl = new AbortController(); devId = Math.random().toString(36).slice(2); devRender();
+  let res = null;
+  try {
+    const r = await fetch("/dev_chat", {method: "POST", headers: {"Content-Type": "application/json"}, signal: devCtl.signal,
+      body: JSON.stringify({message: text, session_id: dev.session, chat_id: devId})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "返事を受け取れませんでした");
+    dev.session = j.session_id || dev.session; res = j;
+    dev.log.push({role: "assistant", text: j.reply + (j.restart ? "\n\n（直した内容を使うため、アプリを起動し直しています）" : ""), changed: j.changed, diff: j.diff, commit: j.commit});
+  } catch (e) {
+    dev.log.push({role: "assistant", text: e.name === "AbortError" ? "（キャンセルしました。書きかけの変更は残していません）" : "（エラー）" + e.message});
+  } finally {
+    devBusy = false; devCtl = null; devId = null; devSave(); devRender();
+  }
+  if (res && (res.restart || res.reload)) await waitRestart(true);
+}
+async function devRevert(i) {
+  const m = dev.log[i];
+  try {
+    const r = await fetch("/dev_revert", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({commit: m.commit})});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error);
+    m.reverted = true; devSave(); devRender();
+    if (j.restart || j.reload) await waitRestart(true);
+  } catch (e) { toast("取り消せませんでした: " + e.message, {error: true}); }
+}
+function setDev(open) {
+  $("devPanel").hidden = !open; $("setBack").hidden = !open;
+  if (open) { $("setPanel").hidden = true; $("capPanel").hidden = true; devRender(); }
+}
+$("devBtn").onclick = () => setDev($("devPanel").hidden);
+$("devClose").onclick = () => setDev(false);
+$("devSend").onclick = devSend;
+$("devIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); devSend(); } };
+$("devNew").onclick = () => { if (devBusy) return; dev = {session: "", log: []}; devSave(); devRender(); };
 $("capBtn").onclick = () => setCaps($("capPanel").hidden);
 $("capClose").onclick = () => setCaps(false);
 $("setBtn").onclick = () => setSettings($("setPanel").hidden);
 $("setClose").onclick = () => setSettings(false);
-$("setBack").onclick = () => { setSettings(false); setCaps(false); };
-document.addEventListener("keydown", e => { if (e.key === "Escape") { setSettings(false); setCaps(false); } });
+$("setBack").onclick = () => { setSettings(false); setCaps(false); setDev(false); };
+document.addEventListener("keydown", e => { if (e.key === "Escape") { setSettings(false); setCaps(false); setDev(false); } });
 function show(v, runId = null, name = null) {
   if (v !== "song" || !current || current.runId !== runId || current.name !== name) stopAudio();
   view = v; current = v === "song" ? {runId, name} : null;

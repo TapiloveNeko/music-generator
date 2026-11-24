@@ -544,3 +544,58 @@ def add_headings(lyrics):
         raise ClaudeError("見出しが付いていませんでした")
     return new, writer
 
+
+
+# ---------------- アプリを直す（アプリの Claude が、このフォルダのソースコードを読んで直す） ----------------
+# 使うかどうかは app/dev_mode.json の enabled だけで決まる（false にすれば、ボタンも消え、ソースコードを読む道具も渡さない）
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dev_mode.json")
+DEV_TOOLS = "Read Edit Write Glob Grep Bash"
+
+
+def dev_enabled():
+    try:
+        return bool(json.load(open(DEV_FILE)).get("enabled"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def dev_chat(message, session_id=None, timeout=1800):
+    """アプリの Claude に、このフォルダ（REPO）の中だけでソースコードを読ませ、直させる。
+    決めごとは REPO/CLAUDE.md（Claude Code が自動で読む）。会話は session_id で続ける。
+    戻り値: (返事, session_id)"""
+    if not dev_enabled():
+        raise ClaudeError("アプリを直す機能は止められています（app/dev_mode.json）")
+    b = binary()
+    if not b:
+        raise ClaudeError("Claude Code が見つかりません")
+    import uuid
+    first = not session_id
+    session_id = session_id or str(uuid.uuid4())
+    cmd = [b, "-p", message, "--output-format", "json", "--model", MODEL, "--effort", "high",
+           "--allowedTools", DEV_TOOLS, "--permission-mode", "acceptEdits", "--setting-sources", "project",
+           "--append-system-prompt", "あなたは曲生成アプリの中で動いている Claude です。このフォルダ（" + REPO + "）の外のファイルには触れないでください。"
+           "Modal で曲を作るコマンドは、ユーザーに頼まれない限り実行しないでください。返事は日本語・です/ます調で、何を変えたか（ファイル名と中身）を最後にまとめてください。"]
+    cmd += ["--session-id", session_id] if first else ["--resume", session_id]
+    key = getattr(CANCEL, "key", None)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=REPO, stdin=subprocess.DEVNULL)
+    if key:
+        RUNNING[key] = p
+    try:
+        so, se = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill(); p.communicate()
+        raise ClaudeError("Claude の返事が時間内に来ませんでした")
+    finally:
+        if key:
+            RUNNING.pop(key, None)
+    if key and key in CANCELLED:
+        CANCELLED.discard(key)
+        raise ClaudeError("キャンセルしました")
+    try:
+        out = json.loads(so)
+    except Exception:
+        raise ClaudeError("Claude を呼び出せませんでした: " + (se or so)[-300:])
+    if out.get("is_error"):
+        raise ClaudeError("Claude がエラーを返しました: " + str(out.get("result"))[-300:])
+    return out.get("result") or "", out.get("session_id") or session_id
