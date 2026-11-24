@@ -674,9 +674,7 @@ async function poll() {
   } else if (lastRunning && !s.running) {
     const id = s.folder;
     await syncAndRender();
-    const what = s.kind === "edit" ? "修正" : "曲の生成";
-    if (s.phase === "失敗") toast(`${what}に失敗しました。${s.detail ? s.detail.split("\n")[0] : ""}`, {error: true});
-    else toast(s.kind === "edit" ? "修正した曲ができました" : "曲ができました", {runId: id});
+    // 2026-11-24: できた・失敗したのお知らせ（上に出る枠）は出さない。失敗は会話に、できた曲は画面に出るので分かる
     if (s.kind === "edit" && s.phase === "失敗" && !editFrom) {
       // 画面を読み込み直していて、戻る先を覚えていなければ、ブラウザに残した印から探す
       try {
@@ -694,7 +692,11 @@ async function poll() {
       await dbPutRun(er);
       // 戻る先は、その曲のまとまり（最初の曲）。2026-11-23: 直した曲そのものを指定していたので「この曲は見つかりません」になった
       const [rid_, ...rest_] = rootKeyOf(er, ex).split("/");
-      if (view === "progress" || view === "song") show("song", rid_, rest_.join("/"));
+      // 失敗したときは、曲の頭ではなく、会話の最後（失敗の理由）の位置を開く
+      if (view === "progress" || view === "song") { window._openAtChat = true; show("song", rid_, rest_.join("/")); }
+    } else if (s.kind === "edit" && s.phase !== "失敗" && (view === "progress" || view === "song")) {
+      // 修正した曲ができたら、新しくできた曲のセクションの頭を開く
+      if (!openFirstSong(id)) show("form");
     } else if (view === "progress") { if (!openFirstSong(id)) show("form"); }
     if (s.kind === "edit") { editFrom = null; try { localStorage.removeItem("musicgen_edit_from"); } catch (e) {} }
   }
@@ -982,7 +984,13 @@ async function renderSong(runId, name) {
     setupManual(last.run, last.x);
   }
   // 開いたときは、一番新しい曲の頭から（プレーヤーと歌詞を出し終わると上のセクションが伸びるので、最後にもう一度合わせる）
-  const toLatest = () => { const el = $(`sec-${vs.length - 1}`); if (!el) return;
+  const atChat = !!window._openAtChat; window._openAtChat = false;
+  const toLatest = () => {
+    if (atChat) {   // 修正に失敗して戻ったときは、会話の最後（失敗の理由）が見える位置
+      const m = $("chat") && $("chat").lastElementChild; if (!m) return;
+      window.scrollTo(0, Math.max(0, m.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2)); return;
+    }
+    const el = $(`sec-${vs.length - 1}`); if (!el) return;
     window.scrollTo(0, vs.length > 1 ? Math.max(0, el.getBoundingClientRect().top + window.scrollY - 20) : 0); };
   toLatest();
   // 上の曲の歌詞やプレーヤーがあとから出て高さが変わっても、一番新しい曲の頭に合わせ続ける（ご自分でスクロールしたら止める）
