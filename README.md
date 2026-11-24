@@ -283,4 +283,3 @@ cd ~/Downloads/music-gen
   - Modal との接続が切れている場合は、`./.venv311/bin/python -m modal token new` をやり直してください。
 - **チャットで「Claude を呼び出せませんでした」と出る**
   - Claude Code のログインが切れているか、Pro プランの使用量の上限に達しています。VS Code の Claude Code にログインし直すか、時間をおいてください。
-（アプリを直す機能の確かめで足した行）
