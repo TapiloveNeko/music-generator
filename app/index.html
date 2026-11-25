@@ -1380,12 +1380,13 @@ function pastChat(box, x) {
 // 修正の内容の枠: 見出しごとに、変える前（薄く取り消し線）→ 後、またはその他の説明を 1 行ずつ
 // 今回足した・変えた行の印（new）がない返事（印を付ける前の返事）は、ひとつ前の提案に同じ行があるかで決める
 function markNew(details, before) {
-  if (details.some(g => (g.items || []).some(it => typeof it.new === "boolean"))) return details;
+  // ひとつ前の提案になかった行は、必ず「今回」にする（アプリの Claude の判断が「前と同じ」でも）。
+  // 2026-11-26: 「他のイントロ、他のAメロで」に、アプリの Claude が全部の行を「前と同じ」にして、何も色が付かなかった
   const prev = [...before].reverse().find(c => c.role === "assistant" && c.details && c.details.length);
   if (!prev) return details;
   const norm = t => String(t || "").replace(/\s+/g, "");
   const seen = new Set(prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after))));
-  return details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => Object.assign({}, it, {new: !seen.has(norm(it.text || it.after))}))}));
+  return details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => Object.assign({}, it, {new: it.new === true || !seen.has(norm(it.text || it.after))}))}));
 }
 function detailBox(details) {
   const box = document.createElement("div");
