@@ -199,8 +199,11 @@
   .msg .detail h4:first-of-type { margin-top: 0; }
   .msg .detail .dsec { font-size: 1.1rem; color: rgba(255,255,255,.45); margin-top: .5rem; }
   .msg .detail .ditem { margin: .2rem 0 .2rem 1rem; line-height: 1.6; color: #fff; }
-  .msg .detail .ditem.new, .msg .detail .ditem.new .after { color: #7dd3fc; font-weight: 500; }
-  .msg .detail .new-tag { font-size: 1rem; color: #0b1220; background: #7dd3fc; border-radius: 4px; padding: 0 .4rem; margin-right: .4rem; }
+  .msg .detail .ditem.new, .msg .detail .ditem.new .after { color: #4ade80; font-weight: 500; }
+  .msg .detail .ditem.removed { color: #f87171; text-decoration: line-through; }
+  .msg .detail .chg-tag { display: table; font-size: 1rem; font-weight: 700; color: #0b1220; border-radius: 4px; padding: 0 .5rem; margin: .4rem 0 .1rem; text-decoration: none; }
+  .msg .detail .chg-tag.add { background: #4ade80; }
+  .msg .detail .chg-tag.del { background: #f87171; }
   .msg .detail .detail-legend { font-size: 1.05rem; color: rgba(255,255,255,.6); margin-bottom: .4rem; }
   .msg .detail .before { color: rgba(255,255,255,.45); text-decoration: line-through; }
   .msg .detail .after { color: #fff; }
@@ -1393,23 +1396,43 @@ function markNew(details, before) {
   // 言い回しが少し変わっただけの行は「前と同じ」とみなす（かっこの中の補足を除き、2 文字ずつの重なりが 5.5 割以上なら同じ）
   const norm = t => String(t || "").replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s、。・]/g, "");
   const grams = t => { const g = new Set(); for (let k = 0; k < t.length - 1; k++) g.add(t.slice(k, k + 2)); return g; };
-  const same = (a, b) => { if (a === b) return true; const A = grams(a), B = grams(b); if (!A.size || !B.size) return false;
+  const same = (a, b) => { if (a === b) return true; if (a.length >= 6 && b.length >= 6 && (a.includes(b) || b.includes(a))) return true;   // 1 行がもう 1 行に含まれていれば同じ
+    const A = grams(a), B = grams(b); if (!A.size || !B.size) return false;
     let n = 0; for (const x of A) if (B.has(x)) n++; return 2 * n / (A.size + B.size) >= 0.55; };
   const olds = prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
-  return details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => {
+  const curs = details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
+  const out = details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => {
     const t = norm(it.text || it.after);
     return Object.assign({}, it, {new: it.new === true || !olds.some(o => same(o, t))});
   })}));
+  // 前の提案にあって今回の提案にない行は「今回削除」として、同じ見出しの下（なければ見出しごと）に出す
+  // 削除した行は、同じ区切り（1番のAメロ など）の行のすぐ下に入れる（区切りの名前は重ねて出さない）
+  const secOf = items => { let cur = ""; return items.map(it => (cur = it.section || cur)); };
+  for (const g of prev.details) {
+    const ps = secOf(g.items || []);
+    const gone = (g.items || []).map((it, k) => [it, ps[k]]).filter(([it]) => { const t = norm(it.text || it.after); return t && !curs.some(c => same(c, t)); });
+    if (!gone.length) continue;
+    let tg = out.find(x => x.title === g.title);
+    if (!tg) { tg = {title: g.title, items: []}; out.push(tg); }
+    for (const [it, sec] of gone) {
+      const cs = secOf(tg.items);
+      let at = -1;
+      cs.forEach((c, k) => { if (c === sec) at = k; });
+      const item = Object.assign({}, it, {new: false, removed: true, section: at < 0 && !cs.includes(sec) && !tg.items.some(x => x.removed && x._sec === sec) ? sec : ""}, {_sec: sec});
+      if (at < 0) tg.items.push(item); else tg.items.splice(at + 1, 0, item);
+    }
+  }
+  return out;
 }
 function detailBox(details) {
   const box = document.createElement("div");
   box.className = "detail";
   // 今回の依頼で足した・変えた行（new）だけ色を変える。前から引き継いだ行は白字（2026-11-26: 毎回の長い内容を読むのが大変）
-  const anyNew = details.some(g => (g.items || []).some(it => it.new));
-  const cls = it => "ditem" + (it.new ? " new" : "");
-  const tag = it => it.new ? '<span class="new-tag">今回</span>' : "";
+  const anyNew = details.some(g => (g.items || []).some(it => it.new || it.removed));
+  const cls = it => "ditem" + (it.removed ? " removed" : it.new ? " new" : "");
+  const tag = it => it.removed ? '<span class="chg-tag del">今回削除</span>' : it.new ? '<span class="chg-tag add">今回追加</span>' : "";
   box.innerHTML = '<div class="detail-label">修正の内容</div>' +
-    (anyNew ? '<div class="detail-legend">青い行（今回）が、今回の依頼で足した・変えた所です。白い行は前から決まっていることです。</div>' : "") +
+    (anyNew ? '<div class="detail-legend">緑の行（今回追加）は今回の依頼で足した・変えた所、赤の行（今回削除）は前の提案からなくなった所です。白い行は前から決まっていることです。</div>' : "") +
     details.map(g =>
     `<h4>${esc(jaTags(g.title || ""))}</h4>` + (g.items || []).map(it =>
       (it.section ? `<div class="dsec">${esc(jaTags(tagJa(it.section)))}</div>` : "") +
