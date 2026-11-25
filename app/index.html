@@ -1326,7 +1326,7 @@ function renderChat(r, x) {
     const canRun = m.role === "assistant" && m.ready && m.ops && m.ops.length && i === log.length - 1;
     // 作り直せる返事（ボタンが出る返事）だけ、会話の返事のすぐ下に決まった一文を付ける（Claude には締めの文を書かせない）
     if (canRun) { const q = document.createElement("div"); q.className = "msg-ask"; q.textContent = "以下の内容で作り直しますか？"; d.appendChild(q); }
-    if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(details));
+    if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(markNew(details, log.slice(0, i))));
     if (m.role === "assistant" && m.changed && m.changed.length) {
       // アプリの Claude がソースコードを直したとき: 変えたファイルと中身、取り消すボタン
       const det = document.createElement("details"); det.className = "src-change";
@@ -1378,6 +1378,15 @@ function pastChat(box, x) {
   }
 }
 // 修正の内容の枠: 見出しごとに、変える前（薄く取り消し線）→ 後、またはその他の説明を 1 行ずつ
+// 今回足した・変えた行の印（new）がない返事（印を付ける前の返事）は、ひとつ前の提案に同じ行があるかで決める
+function markNew(details, before) {
+  if (details.some(g => (g.items || []).some(it => typeof it.new === "boolean"))) return details;
+  const prev = [...before].reverse().find(c => c.role === "assistant" && c.details && c.details.length);
+  if (!prev) return details;
+  const norm = t => String(t || "").replace(/\s+/g, "");
+  const seen = new Set(prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after))));
+  return details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => Object.assign({}, it, {new: !seen.has(norm(it.text || it.after))}))}));
+}
 function detailBox(details) {
   const box = document.createElement("div");
   box.className = "detail";
