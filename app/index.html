@@ -1326,7 +1326,7 @@ function renderChat(r, x) {
     const canRun = m.role === "assistant" && m.ready && m.ops && m.ops.length && i === log.length - 1;
     // 作り直せる返事（ボタンが出る返事）だけ、会話の返事のすぐ下に決まった一文を付ける（Claude には締めの文を書かせない）
     if (canRun) { const q = document.createElement("div"); q.className = "msg-ask"; q.textContent = "以下の内容で作り直しますか？"; d.appendChild(q); }
-    if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(markNew(details, log.slice(0, i))));
+    if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(markNew(details, chainBefore(r, x).concat(log.slice(0, i)))));
     if (m.role === "assistant" && m.changed && m.changed.length) {
       // アプリの Claude がソースコードを直したとき: 変えたファイルと中身、取り消すボタン
       const det = document.createElement("details"); det.className = "src-change";
@@ -1378,15 +1378,28 @@ function pastChat(box, x) {
   }
 }
 // 修正の内容の枠: 見出しごとに、変える前（薄く取り消し線）→ 後、またはその他の説明を 1 行ずつ
+// 同じ曲のまとまりで、この曲より前の版の会話（修正で新しい曲ができると、会話はその曲で始まり直すため、前の提案は前の版にある）
+function chainBefore(r, x) {
+  const out = [];
+  try { for (const v of groupOf(rootKeyOf(r, x))) { if (v.x === x) break; out.push(...(v.x.chat || [])); } } catch (e) {}
+  return out;
+}
 // 今回足した・変えた行の印（new）がない返事（印を付ける前の返事）は、ひとつ前の提案に同じ行があるかで決める
 function markNew(details, before) {
   // ひとつ前の提案になかった行は、必ず「今回」にする（アプリの Claude の判断が「前と同じ」でも）。
   // 2026-11-26: 「他のイントロ、他のAメロで」に、アプリの Claude が全部の行を「前と同じ」にして、何も色が付かなかった
   const prev = [...before].reverse().find(c => c.role === "assistant" && c.details && c.details.length);
   if (!prev) return details;
-  const norm = t => String(t || "").replace(/\s+/g, "");
-  const seen = new Set(prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after))));
-  return details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => Object.assign({}, it, {new: it.new === true || !seen.has(norm(it.text || it.after))}))}));
+  // 言い回しが少し変わっただけの行は「前と同じ」とみなす（かっこの中の補足を除き、2 文字ずつの重なりが 5.5 割以上なら同じ）
+  const norm = t => String(t || "").replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s、。・]/g, "");
+  const grams = t => { const g = new Set(); for (let k = 0; k < t.length - 1; k++) g.add(t.slice(k, k + 2)); return g; };
+  const same = (a, b) => { if (a === b) return true; const A = grams(a), B = grams(b); if (!A.size || !B.size) return false;
+    let n = 0; for (const x of A) if (B.has(x)) n++; return 2 * n / (A.size + B.size) >= 0.55; };
+  const olds = prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
+  return details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => {
+    const t = norm(it.text || it.after);
+    return Object.assign({}, it, {new: it.new === true || !olds.some(o => same(o, t))});
+  })}));
 }
 function detailBox(details) {
   const box = document.createElement("div");
