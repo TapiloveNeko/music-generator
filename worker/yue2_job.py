@@ -1079,6 +1079,7 @@ def check_entries(wav, meta, targets, bpm, fixed_shifts=None, hints=None):
         if len(regs_) > 1 and regs_[0][1] - regs_[0][0] < 0.12 and abs(regs_[0][2] - regs_[1][2]) <= 2.5:
             # 2026-11-23: 「最」を 0.13 秒だけ 1 音上から入ってすぐ G#3 に落ち着く飾りで歌ったのに、その飾りを歌い出しの音とみなして不合格にしていた。
             # 短い飾りは、次の高さの所を歌い出しの音とする（声の出始めの時刻は飾りの始まりのまま）
+            # （2026-11-26: 言葉の頭で一番長く伸ばす高さにする案は、17 回目の「産（うぶ）」の「う」= レ# を、「ぶ」= ソ# と誤ったので取りやめた）
             sn_ = (regs_[0][0], regs_[1][1], regs_[1][2])
             r["_orn"] = True
         r["_regs"] = regs_; r["_abc_sec"] = j
@@ -1612,20 +1613,18 @@ def edit(job):
                 # 直しきれなかった所があれば作り直す（3 回まで）
                 log(f"修正 {attempt}回目: 歌い始めを直しきれなかったので作り直します")
             elif not eok:
-                # 3 回目でも直しきれなかった所があれば、曲は渡し、直せなかったことを知らせる（4 回目は作らない）。
-                # 2026-11-23: 最後の回を渡していたので、ほぼそろっていた 1 回目ではなく、「ゴ」が裏拍の 3 回目が渡った。一番そろっていた回を渡す
-                n_bad_now = sum(1 for r_ in ers if not r_.get("合った"))
-                if best_try and best_try[0] < n_bad_now:
-                    log(f"一番そろっていた {best_try[1]} を渡します（指定どおりでない所 {best_try[0]} か所。今回は {n_bad_now} か所）")
-                    name, ers = best_try[1], best_try[2]
-                    meta = json.load(open(f"{OUT}/{name}.json"))
-                    res = {k_: meta.get(k_, v_) for k_, v_ in res.items()}
-                meta["entry_unfixed"] = [r_ for r_ in ers if not r_.get("合った")]
-                result["entry_note"] = "歌い始めのうち、指定どおりにできなかった所があります: " + "、".join(
-                    f"{r_.get('区切り')}の「{r_.get('言葉')}」（{r_.get('高さ', '-')}・{r_.get('拍', '-')}）" for r_ in meta["entry_unfixed"])
-                log(result["entry_note"])
-                result["summary"] = (summary or "") + "（" + result["entry_note"] + "）"   # 画面の修正の説明に出す
-                eok = True
+                # 3 回目でも指定どおりにならなければ、曲は渡さない（2026-11-26: ユーザー「指定通りじゃないのに提供してくるのはおかしい」。
+                # 前は一番そろっていた回を渡し、直せなかった所を書き添えていた）。どの回で何が外れたかを理由に書く
+                bad_ = [r_ for r_ in ers if not r_.get("合った")]
+                result["reason"] = (f"歌い出しを {attempt} 回作り直しましたが、指定どおりの曲ができなかったので、曲は渡しません（最後の回で外れた所）:\n"
+                                    + "\n".join(f"・{r_.get('区切り')}の「{r_.get('言葉')}」: 高さ {r_.get('高さ', '-')}"
+                                                 + (f"（指定 {r_.get('指定の高さ')}）" if r_.get("指定の高さ") else "")
+                                                 + (f"・{r_.get('拍') or '-'}（指定 {r_.get('指定の拍')}）" if r_.get("指定の拍") else "") for r_ in bad_))
+                log(result["reason"])
+                meta.update(res, ok=False)
+                json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
+                result.update(ok=False, name=name)
+                break
             if not eok and ok:
                 n_bad_ = sum(1 for r_ in ers if not r_.get("合った"))
                 if best_try is None or n_bad_ < best_try[0]:

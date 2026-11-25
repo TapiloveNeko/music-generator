@@ -527,8 +527,17 @@ def take_edit(out_dir, folder):
                 res["summary"] = base_ + ("（" + note_ + "）" if note_ else "")
                 res["entry_note"] = note_
                 json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+                if left_:
+                    # 拍を直しきれなかった所があれば、曲は渡さない（2026-11-26: 指定どおりでない曲は渡さない）
+                    res.update(ok=False, error="歌い出しの拍を直しきれなかったので、曲は渡しません:\n" + "\n".join(
+                        f"・{r_.get('区切り')}の「{r_.get('言葉')}」: {r_.get('拍', '-')}（指定 {r_.get('指定の拍', '-')}）" for r_ in left_))
+                    json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+                    return
         except Exception as e:  # noqa: BLE001
-            meta["beat_fix_error"] = str(e)[:300]
+            # 直せなかったら、指定どおりでない曲は渡さない
+            res.update(ok=False, error="歌い出しの拍を直せなかったので、曲は渡しません: " + str(e)[:300])
+            json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+            return
     name = f"修正版_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
     dst = os.path.join(folder, name + ".mp3")
     orig = os.path.join(folder, "original.mp3")
