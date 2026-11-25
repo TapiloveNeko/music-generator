@@ -200,7 +200,8 @@
   .msg .detail .dsec { font-size: 1.1rem; color: rgba(255,255,255,.45); margin-top: .5rem; }
   .msg .detail .ditem { margin: .2rem 0 .2rem 1rem; line-height: 1.6; color: #fff; }
   .msg .detail .ditem.new, .msg .detail .ditem.new .after { color: #4ade80; font-weight: 500; }
-  .msg .detail .ditem.removed { color: #f87171; text-decoration: line-through; }
+  .msg .detail .ditem.removed { color: #f87171; }
+  .msg .detail .ditem.removed .del-text { text-decoration: line-through; }
   .msg .detail .chg-tag { display: table; font-size: 1rem; font-weight: 700; color: #0b1220; border-radius: 4px; padding: 0 .5rem; margin: .4rem 0 .1rem; text-decoration: none; }
   .msg .detail .chg-tag.add { background: #4ade80; }
   .msg .detail .chg-tag.del { background: #f87171; }
@@ -1396,9 +1397,13 @@ function markNew(details, before) {
   // 言い回しが少し変わっただけの行は「前と同じ」とみなす（かっこの中の補足を除き、2 文字ずつの重なりが 5.5 割以上なら同じ）
   const norm = t => String(t || "").replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s、。・]/g, "");
   const grams = t => { const g = new Set(); for (let k = 0; k < t.length - 1; k++) g.add(t.slice(k, k + 2)); return g; };
-  const same = (a, b) => { if (a === b) return true; if (a.length >= 6 && b.length >= 6 && (a.includes(b) || b.includes(a))) return true;   // 1 行がもう 1 行に含まれていれば同じ
-    const A = grams(a), B = grams(b); if (!A.size || !B.size) return false;
-    let n = 0; for (const x of A) if (B.has(x)) n++; return 2 * n / (A.size + B.size) >= 0.55; };
+  const sim = (a, b) => { if (a === b) return 1; if (a.length >= 6 && b.length >= 6 && (a.includes(b) || b.includes(a))) return 1;   // 1 行がもう 1 行に含まれていれば同じ
+    const A = grams(a), B = grams(b); if (!A.size || !B.size) return 0;
+    let n = 0; for (const x of A) if (B.has(x)) n++; return 2 * n / (A.size + B.size); };
+  const same = (a, b) => sim(a, b) >= 0.55;
+  // 削除と出すのは、今回の提案のどの行とも言っていることが重ならない行だけ（2026-11-26: 「イントロだけを作り直し、楽器のメロディーとコードを新しく…」を、
+  // 今回の「楽器のメロディーとコードを、今とは別のものに書き直します」と別の行とみなして削除と出した）
+  const kept = (a, b) => sim(a, b) >= 0.3 || [...a.matchAll(/[ぁ-んァ-ヶ一-龠A-Za-z#0-9]{6,}/g)].some(m => b.includes(m[0].slice(0, 8)));
   const olds = prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
   const curs = details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
   const out = details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => {
@@ -1410,7 +1415,7 @@ function markNew(details, before) {
   const secOf = items => { let cur = ""; return items.map(it => (cur = it.section || cur)); };
   for (const g of prev.details) {
     const ps = secOf(g.items || []);
-    const gone = (g.items || []).map((it, k) => [it, ps[k]]).filter(([it]) => { const t = norm(it.text || it.after); return t && !curs.some(c => same(c, t)); });
+    const gone = (g.items || []).map((it, k) => [it, ps[k]]).filter(([it]) => { const t = norm(it.text || it.after); return t && !curs.some(c => kept(t, c)); });
     if (!gone.length) continue;
     let tg = out.find(x => x.title === g.title);
     if (!tg) { tg = {title: g.title, items: []}; out.push(tg); }
@@ -1437,8 +1442,8 @@ function detailBox(details) {
     `<h4>${esc(jaTags(g.title || ""))}</h4>` + (g.items || []).map(it =>
       (it.section ? `<div class="dsec">${esc(jaTags(tagJa(it.section)))}</div>` : "") +
       (!it.before && !it.after && !it.text ? "" : it.before || it.after
-        ? `<div class="${cls(it)}">${tag(it)}<span class="before">${esc(jaTags(it.before) || "（なし）")}</span><span class="arrow">→</span><span class="after">${esc(jaTags(it.after) || "（なし）")}</span></div>`
-        : `<div class="${cls(it)}">${tag(it)}・${esc(jaTags(it.text || ""))}</div>`)).join("")).join("");
+        ? `<div class="${cls(it)}">${tag(it)}<span class="del-text"><span class="before">${esc(jaTags(it.before) || "（なし）")}</span><span class="arrow">→</span><span class="after">${esc(jaTags(it.after) || "（なし）")}</span></span></div>`
+        : `<div class="${cls(it)}">${tag(it)}<span class="del-text">・${esc(jaTags(it.text || ""))}</span></div>`)).join("")).join("");
   return box;
 }
 // 失敗の表示に「もう一度作り直す」ボタンを付ける。直前に作り直しを頼んだ提案の内容のまま、もう一度作り直す
