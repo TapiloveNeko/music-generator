@@ -510,6 +510,14 @@ def take_edit(out_dir, folder):
     meta = json.load(open(os.path.join(out_dir, res["name"] + ".json")))
     new = os.path.join(out_dir, res["name"] + ".mp3")
     # 歌い出しの高さは合っていて拍だけが違う言葉は、Mac の上で、その言葉の声だけを指定の拍へ動かして直す（worker/beat_fix.py。Modal は使わない）
+    # 指定どおりでない歌い出しが残っている曲は渡さない（Modal 側の古い作りで「拍は Mac で直す」として合格にした曲も含む）
+    left0 = [r for r in (meta.get("entry_check") or []) if not r.get("合った")]
+    if left0:
+        res.update(ok=False, error="歌い出しが指定どおりにならなかったので、曲は渡しません:\n" + "\n".join(
+            f"・{r_.get('区切り')}の「{r_.get('言葉')}」: 高さ {r_.get('高さ', '-')}" + (f"（指定 {r_.get('指定の高さ')}）" if r_.get("指定の高さ") else "")
+            + (f"・{r_.get('拍') or '-'}（指定 {r_.get('指定の拍')}）" if r_.get("指定の拍") else "") for r_ in left0))
+        json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+        return
     # 2026-11-27: 出来上がった音をアプリが書き換える直しはしない（ユーザーの判断）。下は使わない
     if False and any(not r.get("合った") and r.get("_pitch_ok") for r in (meta.get("entry_check") or [])):
         set_state(phase="歌い出しの拍を直しています")
