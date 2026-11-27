@@ -188,6 +188,48 @@ class RangeMismatch(Exception):
 REWRITE_LOG = {}
 
 
+BEAT_JA = {"on": "表拍", "off": "裏拍", "other": "拍の途中", None: "-"}
+_NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+
+
+def _nn(q):
+    """歌う高さ（MIDI）を音名に（例: 51 → Eb3）"""
+    q = int(round(q))
+    return f"{_NOTE_NAMES[q % 12]}{q // 12 - 1}"
+
+
+def _lead_at_beat(lead, abc, bt):
+    """YuE2 に渡す書き出しの、最初の歌の音の前の部分（休み・コード）を、最初の音が表拍（bt="on"）・裏拍（"off"）に来る長さにする。
+    元の位置から一番近い前の位置（前の休みを短くする）。前に休みが足りなければ、一番近い後ろの位置。コードの記号は残す"""
+    unit = Fraction(1, 4) / Fraction(re.search(r"^L:\s*(\d+/\d+)", abc, re.M).group(1))   # 四分音符 1 つが楽譜の単位いくつか
+    beat_u, off_u = int(abc_edit.BEAT_Q * unit), int(abc_edit.OFF_Q * unit)
+    toks = list(abc_edit.TOKEN.finditer(lead))
+    pos = sum(int(m.group("dur") or "1") for m in toks if m.group("note") == "z")
+    r, want_r = pos % beat_u, (0 if bt == "on" else off_u)
+    if r == want_r:
+        return lead
+    tgt = pos - r + want_r
+    if tgt > pos:
+        tgt -= beat_u
+    if tgt < 0:
+        tgt += beat_u
+    out, acc, last = [], 0, 0
+    for m in toks:
+        out.append(lead[last:m.start()])
+        last = m.end()
+        if m.group("note") == "z":
+            take = min(int(m.group("dur") or "1"), max(0, tgt - acc))
+            acc += take
+            if take:
+                out.append(abc_edit._rest_tokens(take))
+        else:
+            out.append(m.group(0))
+    out.append(lead[last:])
+    if acc < tgt:
+        out.append(abc_edit._rest_tokens(tgt - acc))
+    return "".join(out)
+
+
 def _rewrite_fail_text(label, want, base_word, need_rate, basis, stats, ref_bars=None, floor=None):
     import librosa as _lr
     nm = lambda q: _lr.midi_to_note(int(round(q)), unicode=False)   # 歌の高さ（MIDI）を音名に
@@ -231,6 +273,10 @@ def _rewrite_fail_text(label, want, base_word, need_rate, basis, stats, ref_bars
     if h_bad and ss:
         only = len(ok_rows) - len(both)
         lines.append(f"・高さと速さの両方が外れた回: {len(both)} 回" + (f"、どちらか片方だけ外れた回: {only} 回。" if only else "（全部の回で両方外れました）。"))
+    eb = [x for x in ok_rows if x.get("e_bad")]
+    if eb:
+        lines.append(f"・歌い出し・歌い終わりの指定: {n} 回中 {len(eb)} 回が、YuE2 の書いた楽譜で指定どおりではありませんでした（"
+                     + "／".join(sorted(set("・".join(x["e_bad"]) for x in eb))) + "）。アプリは楽譜を書き換えないので、使いませんでした。")
     bad = [x for x in stats if x.get("bad")]
     if bad:
         lines.append(f"・楽譜として使えないもの（歌の音がない・書き方が壊れている）: {len(bad)} 回")
@@ -293,7 +339,7 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
     want = sorted(set(int(i) for i in op.get("sections", [])))
     d = op.get("direction")
     # 書き直す区切りの中で、高さを指定された音（[{"section": 番号, "where": "first" | "last", "note": "Eb3"}]）。
-    # 最初の音は YuE2 にその音から書かせ、最後の音は書き上がったあとにその高さにする。指定がなければ、高さの目安から決める
+    # 最初の音は YuE2 にその音から書かせる。最後の音は、YuE2 が書いた楽譜がその高さのときだけ使う（アプリは書き換えない）。指定がなければ、高さの目安から決める
     pins = [x for x in (op.get("pin") or []) if isinstance(x, dict)] + \
            [dict(x, where="first") for x in (op.get("starts") or []) if isinstance(x, dict)]
     starts = {str(x.get("section")): x.get("note") for x in pins if x.get("where") == "first"}
@@ -357,10 +403,10 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
                         lead = bar[:mm.start()]
                         bt = beats.get(str(idx))
                         if bt:
-                            # 入りの位置を指定されたら、最初の音の前に 8 分休符を足して、表拍・裏拍に合わせる（続きは YuE2 が書く）
-                            t_first = (abc_edit.section_notes(abc).get(idx) or [(0, 0)])[0][0]
-                            if abc_edit._beat_kind(Fraction(t_first).limit_denominator(64)) != bt:
-                                lead = lead + "z4 "
+                            # 入りの位置を指定されたら、YuE2 に渡す書き出し（最初の音の前の休み）を、表拍・裏拍の位置にして渡す（続きは YuE2 が書く）。
+                            # 2026-11-27: 前は 8 分休符を 1 つ足すだけで、元が拍の途中だと指定の位置にならず、YuE2 が書いたあとに
+                            # アプリが楽譜の入りを動かしていた。ユーザーの指示「勝手にアプリで直すな」で、書いたあとには動かさない
+                            lead = _lead_at_beat(lead, abc, bt)
                         part = abc_edit.rewrite_bar(lead + bar[mm.start():mm.end()], key, key, lambda q: seed_pitch + 12, 0)   # 楽譜は歌を 1 オクターブ上に書く
                         pre, ml = "|".join(bars_[:bi] + [part]), mj
                         break
@@ -506,10 +552,19 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
                 ok2, why2 = fast_enough(cand)
                 c_cs, c_ns = abc_edit.sections(cand), abc_edit.section_notes(cand).get(idx) or []
                 c_dur = c_cs[idx][4] - c_cs[idx][3]
+                # 歌い出しの高さ・入りの位置・歌い終わりの高さの指定: YuE2 が書いた楽譜がそうなっているかだけを見る（アプリは書き換えない）
+                e_bad = []
+                sp_, ep_, bt_ = note_midi(starts.get(str(idx))), note_midi(ends.get(str(idx))), beats.get(str(idx))
+                if sp_ is not None and c_ns and c_ns[0][1] != sp_:
+                    e_bad.append(f"歌い出しの高さ {_nn(c_ns[0][1])}（指定 {_nn(sp_)}）")
+                if bt_ and c_ns and abc_edit.first_beats(cand).get(idx) != bt_:
+                    e_bad.append(f"入り {BEAT_JA[abc_edit.first_beats(cand).get(idx)]}（指定 {BEAT_JA[bt_]}）")
+                if ep_ is not None and c_ns and c_ns[-1][1] != ep_:
+                    e_bad.append(f"歌い終わりの高さ {_nn(c_ns[-1][1])}（指定 {_nn(ep_)}）")
                 stats.append({"diff": round(med - base_h, 1) if base_h is not None else 0.0, "h_ok": ok, "s_ok": ok2,
                               "rate": len(c_ns) / c_dur if c_dur > 0 else 0, "bars": nbars,
-                              "floor_bad": floor_bad, "center_bad": center_bad, "low": low})
-                ok, why = ok and ok2, f"{why} / {why2}" if why2 else why
+                              "floor_bad": floor_bad, "center_bad": center_bad, "low": low, "e_bad": e_bad})
+                ok, why = ok and ok2 and not e_bad, (f"{why} / {why2}" if why2 else why) + (f" / {'・'.join(e_bad)}" if e_bad else "")
             except Exception as e:
                 log(f"書き直し {name}（{k + 1}回目）: 楽譜を使えない {str(e)[:200]}")
                 stats.append({"bad": str(e)[:100]})
@@ -528,26 +583,8 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
             raise RangeMismatch(_rewrite_fail_text(label, want_txt, base_word, (rate_lo, rate_hi, target_rate) if target_rate > 0 else None, basis, stats, ref_bars,
                                                    floor=rng.get("floor") if base_word == "参考曲" and rng else None))
         abc, blk, why, n = got
-        if note_midi(starts.get(str(idx))) is not None:
-            # 歌い出しの音を指定されていれば、書き上がったあとにも、その区切りの最初の音がその高さか確かめて合わせる
-            first = abc_edit.section_notes(abc).get(idx) or []
-            if first and first[0][1] != note_midi(starts[str(idx)]):
-                log(f"書き直し {name}: 最初の音が {first[0][1]} だったので、指定の {note_midi(starts[str(idx)])} に合わせる")
-                abc, _ = abc_edit.set_notes(abc, [(idx, 0, note_midi(starts[str(idx)]))])
-            lines_ = abc.split("\n"); ba, bb = _block(lines_, idx); blk = lines_[ba:bb]
-        if beats.get(str(idx)) and abc_edit.first_beats(abc).get(idx) != beats[str(idx)]:
-            # 入りの位置が指定どおりでなければ、最初の音の始まりだけ動かして合わせる
-            try:
-                abc, _ = abc_edit.set_first_beat(abc, idx, beats[str(idx)])
-                log(f"書き直し {name}: 入りを{'表拍' if beats[str(idx)] == 'on' else '裏拍'}に合わせた")
-            except ValueError as e:
-                # 楽譜の上で前にも後ろにも動かせなければ、修正を止めずにそのまま音にする（出来上がった歌声で拍を確かめ、
-                # 違えば作り直す。出来上がった音は書き換えない）。2026-11-27: ここで止めていたので、何度押しても同じ所で失敗した
-                log(f"書き直し {name}: 楽譜の上では入りを動かせませんでした（{e}）。出来上がった歌声で拍を確かめます")
-            lines_ = abc.split("\n"); ba, bb = _block(lines_, idx); blk = lines_[ba:bb]
-        if note_midi(ends.get(str(idx))) is not None:   # 歌い終わりの音を指定されていれば、その高さにする
-            abc, _ = abc_edit.set_notes(abc, [(idx, -1, note_midi(ends[str(idx)]))])
-            lines_ = abc.split("\n"); ba, bb = _block(lines_, idx); blk = lines_[ba:bb]
+        # 2026-11-27: ここで、YuE2 が書いた楽譜の歌い出しの高さ・入りの位置・歌い終わりの高さを、アプリが指定どおりに書き換えていた。
+        # ユーザーの指示「勝手にアプリで直すな」で、書き換えずに、合わない楽譜は使わない（上の候補の判定で外す）ようにした
         done.add(idx)
         report.append({"区切り番号": idx, "区切り": name, "高さ": why, "書かせた回数": n})
         # 元の楽譜で同じメロディーだった区切り（1 番と 2 番の A メロなど）が一緒に選ばれていれば、同じ新しいメロディーにそろえる
@@ -1624,63 +1661,17 @@ def edit(job):
                     best_try = (n_bad_, name, [dict(r_) for r_ in ers])   # 一番そろっていた回（最後まで直しきれなかったときに渡す）
             if not eok:
                 ok = False
-                # 次の回のために楽譜を直す: 言葉が前の区切りに乗っていればそこを休みに、乗った音の高さが違えば指定の高さに
-                fixes, mutes = [], []
-                for r_ in ers:
-                    w_ = r_.get("_want") or {}
-                    if r_.get("合った") or not r_.get("_note"):
-                        continue
-                    if r_["_note"][0] != r_.get("_sec"):
-                        # 歌い始めの言葉が、前の区切りの終わりの音に乗っていた → その音から前の区切りの終わりまでを休みにする
-                        mutes.append((r_["_note"][0], r_["_note"][1]))
-                    elif w_.get("pitch") is not None and r_["_note"][2] != w_["pitch"]:
-                        fixes.append((r_["_note"][0], r_["_note"][1], w_["pitch"]))
-                # 拍がずれていた区切り: 実際の声の出始めと指定の拍の差だけ、楽譜の歌い出しをずらす（YuE2 が早く・遅く歌うぶんを見込む）
-                shifts_q = {}
-                for r_ in ers:
-                    if r_.get("合った") or r_.get("_sec") is None:
-                        continue
-                    dq = beat_shift_q(r_)
-                    if dq:
-                        shifts_q[r_["_sec"]] = (dq, (r_.get("_want") or {}).get("beat"))
-                if (fixes or mutes or shifts_q) and attempt < tries:
-                    try:
-                        a_ = abc
-                        for si_, ni_ in mutes:
-                            a_ = abc_edit.silence_from(a_, si_, ni_)
-                            log(f"歌い始めの言葉が前の区切り {si_} の {ni_} 番の音に乗っていたので、そこから区切りの終わりまでを休みにします")
-                        if fixes:
-                            a_, rep_ = abc_edit.set_notes(a_, fixes)
-                            log("歌い始めの言葉が乗った音を指定の高さにします:", json.dumps(rep_, ensure_ascii=False))
-                        for si_, (dq, bt_) in shifts_q.items():
-                            ns_ = abc_edit.section_notes(a_).get(int(si_)) or []
-                            if not ns_:
-                                continue
-                            t0q = Fraction(ns_[0][0]).limit_denominator(64)
-                            # 2026-11-23: 最初の音が短いと後ろへずらせず、何もしないまま同じ楽譜で音にし直していた（「才」が 3 回とも裏拍）。
-                            # ずらせないときは、同じ拍の形になる反対の向き（1 拍前・後）を試す（前の休みを使って前の拍の頭へ、など）
-                            moved = False
-                            for dq_try in (dq, dq - 1.0 if dq > 0 else dq + 1.0):
-                                try:
-                                    a_, _ = abc_edit._move_first(a_, si_, t0q, t0q + Fraction(dq_try).limit_denominator(8), bt_)
-                                    log(f"区切り {si_} の歌い出しが指定の拍から {-dq:+.3f} 拍ずれていたので、楽譜の歌い出しを {dq_try:+.3f} 拍ずらして音にし直します")
-                                    moved = True
-                                    break
-                                except ValueError as e_:
-                                    log(f"区切り {si_} の楽譜の歌い出しを {dq_try:+.3f} 拍ずらせませんでした:", str(e_)[:200])
-                        # 楽譜が何も変わらなければ、同じ楽譜・同じ乱数で音にし直すと同じ曲になる（2026-11-23: 2 回目と 3 回目が同じ曲だった）。
-                        # そのときは、楽譜は引き継がず、乱数を変えて音にし直す
-                        carry = a_ if a_ != abc else None
-                        if carry is None:
-                            log("楽譜は変えられなかったので、乱数を変えて音にし直します")
-                        # 一番前の外れた歌い出しの 1.5 秒手前までは、今回の音の記号をそのまま使う（合っていた歌い出しを変えないため）
-                        bad_t = [float(r_.get("_onset") or (r_.get("_regs") or [[r_.get("秒") or 0]])[0][0]) for r_ in ers if not r_.get("合った")]
-                        if last_tokens and tok_rate and bad_t and min(bad_t) - 1.5 > 2.0:
-                            n_keep = int((min(bad_t) - 1.5) * tok_rate)
-                            keep_next = last_tokens[:n_keep]
-                            log(f"次の回は、{min(bad_t) - 1.5:.1f} 秒より前の音（記号 {n_keep} 個）はそのまま使い、その先だけを作り直します")
-                    except Exception as e_:
-                        log("歌い始めの音を直せませんでした:", str(e_)[:200])
+                # 2026-11-27: ここで、出来上がった歌声で外れた所に合わせて、次の回の楽譜をアプリが書き換えていた（歌い出しの音の高さ・
+                # 入りの位置をずらす、前の区切りの音を休みにする）。ユーザーの指示「勝手にアプリで直すな」で、楽譜は書き換えず、
+                # 同じ楽譜を乱数を変えて YuE2 に音にし直させるだけにした
+                if attempt < tries:
+                    log("楽譜は書き換えずに、乱数を変えて音にし直します")
+                    # 一番前の外れた歌い出しの 1.5 秒手前までは、今回 YuE2 が出した音の記号をそのまま使う（合っていた歌い出しを変えないため）
+                    bad_t = [float(r_.get("_onset") or (r_.get("_regs") or [[r_.get("秒") or 0]])[0][0]) for r_ in ers if not r_.get("合った")]
+                    if last_tokens and tok_rate and bad_t and min(bad_t) - 1.5 > 2.0:
+                        n_keep = int((min(bad_t) - 1.5) * tok_rate)
+                        keep_next = last_tokens[:n_keep]
+                        log(f"次の回は、{min(bad_t) - 1.5:.1f} 秒より前の音（記号 {n_keep} 個）はそのまま使い、その先だけを作り直します")
                 bad = next((r for r in ers if not r.get("合った", False)), {})
                 result["reason"] = (f"歌い始めを {attempt} 回作り直しましたが、指定どおりになりませんでした（{bad.get('区切り', '')}の「{bad.get('言葉', '')}」: "
                                     + "・".join(x for x in (f"高さ {bad.get('高さ')}（指定 {bad.get('指定の高さ')}）" if bad.get("指定の高さ") else "",
