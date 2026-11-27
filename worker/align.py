@@ -197,7 +197,9 @@ def best_lag(voiced, score_mask, lo, hi, max_lag, hop_sec=0.05):
     best, lag_best = -1, 0
     k = int(max_lag / hop_sec)
     for lag in range(-k, k + 1):
-        i0, i1 = max(a, a - lag, 0), min(b, len(voiced) - lag)
+        # 声の側の位置（i + lag）が曲の外に出ない範囲だけで比べる（2026-11-27: 曲の頭から始まる区切りで、前へずらした所が
+        # 負の位置になり、空の並びと比べて止まった。前は a - lag と書いていて、a が 0 以下のときに守れていなかった）
+        i0, i1 = max(a, -lag, 0), min(b, len(voiced) - lag)
         if i1 - i0 < 10:
             continue
         sc = (voiced[i0 + lag:i1 + lag] == score_mask[i0:i1]).mean()
