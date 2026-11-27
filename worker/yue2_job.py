@@ -331,7 +331,7 @@ def note_midi(name):
     return 12 * (int(m.group(3)) + 1) + pc
 
 
-def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
+def rewrite_sections(style, lyrics, abc, op, cfg, rng, times, old_lyrics=None):
     """op: {"type": "rewrite", "sections": [区切りの番号], "direction": "up" | "down" | None}。
     選ばれた区切りだけを YuE2 に書き直させた楽譜を返す。条件（高さ・小節の数）に合うものが出なければ RangeMismatch"""
     import abc_chords
@@ -424,13 +424,20 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
         ref_i = req_s["match"] if req_s and req_s["match"] is not None else idx
         base_abc = abc if ref_i == idx else orig_abc
 
-        def rate_of(a_, i_):
-            cs_ = abc_edit.sections(a_)   # 前の区切りを書き直して時刻がずれていても正しく測れるように
-            ns_ = abc_edit.section_notes(a_).get(i_) or []
-            du_ = (cs_[i_][4] - cs_[i_][3]) if i_ < len(cs_) else 0
-            return len(ns_) / du_ if du_ > 0 else 0
+        # 2026-11-28: 速さは「歌詞の音の数 ÷ 区切りの秒数」で測る（前は楽譜の音符の数で測っていた。YuE2 は音符の数に関係なく
+        # 歌詞を全部歌うので、歌詞が長くなっても区切りの長さが変わらず、はみ出して次の区切りで歌っていた）。
+        # 基準の区切りは、その楽譜を作ったときの歌詞（old_lyrics）で数える。書き直す区切りは、これから歌う歌詞（lyrics）で数える
+        import align
+        syl_old = align.section_syllables(old_lyrics or lyrics, base_abc if ref_i == idx else orig_abc)
+        syl_new = align.section_syllables(lyrics, abc).get(idx, 0)
 
-        orig_rate = rate_of(base_abc, ref_i)
+        def rate_of(a_, i_, syl_=None):
+            cs_ = abc_edit.sections(a_)   # 前の区切りを書き直して時刻がずれていても正しく測れるように
+            du_ = (cs_[i_][4] - cs_[i_][3]) if i_ < len(cs_) else 0
+            n_ = syl_ if syl_ is not None else len(abc_edit.section_notes(a_).get(i_) or [])   # 歌詞のない区切りは音符の数
+            return n_ / du_ if du_ > 0 else 0
+
+        orig_rate = rate_of(base_abc, ref_i, syl_old.get(ref_i))
         speed_basis = "今の速さ" if ref_i == idx else None   # 画面に出す基準の言い方（下で区切りの名前を付ける）
         if req_s and req_s["reference"] and rng and rng.get("rates") and name in rng["rates"]:
             # 参考曲に合わせる: 参考曲の「この区切り ÷ 目印の区切り（サビ。書き直す区切りがサビならAメロ）」の比を、この曲の目印の区切りの速さに掛ける
@@ -438,7 +445,7 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
             anchor = "chorus" if name != "chorus" else "verse"
             a_idx = next((s_[0] for s_ in abc_edit.sections(orig_abc) if s_[1] == anchor and s_[0] not in want), None)
             if a_idx is not None and rng["rates"].get(anchor):
-                orig_rate = rate_of(orig_abc, a_idx) * rng["rates"][name] / rng["rates"][anchor]
+                orig_rate = rate_of(orig_abc, a_idx, align.section_syllables(old_lyrics or lyrics, orig_abc).get(a_idx)) * rng["rates"][name] / rng["rates"][anchor]
                 speed_basis = "参考曲の比率から出した速さ"
         target_rate = orig_rate * (req_s["factor"] if req_s else 1.0)
         tol = SPEED_TOL if req_s else SPEED_TOL_KEEP
@@ -447,8 +454,15 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
         def fast_enough(cand):
             if target_rate <= 0:
                 return True, ""
-            rate = rate_of(cand, idx)
-            return rate_lo <= rate <= rate_hi, f"速さ {rate:.1f} 音/秒（目標 {target_rate:.1f}・{rate_lo:.1f}〜{rate_hi:.1f}）"
+            rate = rate_of(cand, idx, syl_new or None)
+            ok_ = rate_lo <= rate <= rate_hi
+            why_ = f"速さ {rate:.1f} 音/秒（目標 {target_rate:.1f}・{rate_lo:.1f}〜{rate_hi:.1f}）"
+            if shape is not None and syl_new:
+                # 枠をはめて書かせたときは、歌詞の音の数に見合う数の音符があるか（歌詞 1 音に音符 1 つの近く）も見る
+                n_ = len(abc_edit.section_notes(cand).get(idx) or [])
+                ok_ = ok_ and abs(n_ - syl_new) <= syl_new * SPEED_TOL
+                why_ += f"・音符 {n_} 個（歌詞 {syl_new} 音）"
+            return ok_, why_
 
         def fits(m, lo):
             if idx not in cur:
@@ -494,10 +508,16 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
             # 目標の速さから: 小節の数 = 今の音の数（歌詞はほぼ同じ）÷（目標の速さ × 1 小節の秒数）、1 小節あたりの音の数 = 目標 ±15%
             bpm_ = float((re.search(r"^Q:\s*1/4=(\d+(?:\.\d+)?)", abc, re.M) or [None, 120])[1])
             bar_sec = 4 * 60.0 / bpm_
-            n_cur = len(abc_edit.section_notes(abc).get(idx) or []) or len(abc_edit.section_notes(base_abc).get(ref_i) or [])
+            # 区切りの長さは、これから歌う歌詞の音の数から決める（歌詞 1 音に音符 1 つ。歌詞がない区切りは今の音符の数）
+            n_cur = syl_new or len(abc_edit.section_notes(abc).get(idx) or []) or len(abc_edit.section_notes(base_abc).get(ref_i) or [])
             if target_rate > 0 and n_cur:
                 per_bar = target_rate * bar_sec
                 shape["bars"] = max(1, int(round(n_cur / per_bar)))
+                # 今の小節の数のままで速さが目標の範囲に入るなら、小節の数は変えない（歌詞が少し増えただけで A メロが 9 小節になるなど、
+                # 曲の形を崩さないため）。1 小節あたりの音符の数は、歌詞の音の数をその小節の数で割った数にする
+                if bars and rate_lo <= n_cur / (bars * bar_sec) <= rate_hi:
+                    shape["bars"] = bars
+                    per_bar = n_cur / bars
                 # 枠は判定（±15%）の半分の幅にする。YuE2 は枠の端（少ない側）で書きがちで、区切りの最後の小節は音が減るため、
                 # 判定と同じ幅だと速さが目標の下限を割る（2026-11-23: 目標 5.2・枠 8〜12 で、3 回とも 4.1〜4.2 音/秒）
                 shape["bar_notes"] = (max(1, int(round(per_bar * (1 - SPEED_TOL / 2)))), max(1, int(round(per_bar * (1 + SPEED_TOL / 2)))))
@@ -1558,7 +1578,8 @@ def edit(job):
         rw_times.clear()
         a, ch = abc_base, changed_base
         for op in [o for o in ops if o.get("type") == "rewrite"]:
-            a = rewrite_sections(style, lyrics, a, op, (1.0 if song.get("cfg_scale") is None else float(song["cfg_scale"])), rng, rw_times)
+            a = rewrite_sections(style, lyrics, a, op, (1.0 if song.get("cfg_scale") is None else float(song["cfg_scale"])), rng, rw_times,
+                                 old_lyrics=song.get("lyrics"))
         # （前は、歌い始めを指定されたとき、YuE2 が書いた楽譜の歌詞のない区切り（イントロなど）の歌の音を休みに書き換えていた。
         #   2026-11-27: ユーザー「YuE2 が作ったものをアプリで書き換えるのはやめて。指定してから YuE2 が沿って作る分にはいい」。書き換えない）
         if rw_times.get("rewrite_bars_changed") and ch is not None:
