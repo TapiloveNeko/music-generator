@@ -1587,11 +1587,9 @@ def edit(job):
                 # 拍は合っていて高さだけが違う所は、歌声の音程を補正して重ね直し、もう一度確かめる
                 # 直す前の曲も残す（直したことで不自然になったとき、原因を確かめるため。2026-11-22）
                 subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", wav, "-b:a", "320k", f"{OUT}/{name}_before_fix.mp3"], check=False)
-                try:
-                    crep = correct_entry_pitch(wav, ers, abc2)
-                except Exception as e_:
-                    crep = []
-                    log("歌い始めの音程の補正に失敗:", str(e_)[:300])
+                # 2026-11-27: 出来上がった音をアプリが書き換える直し（音程をずらす・声を動かす）はしない。
+                # ユーザーは「アプリで手直しするな」「強制的に編集して不自然にならない保証はない」と判断している。外れていれば作り直すだけ
+                crep = []
                 if crep:
                     log("歌い始めの音程を補正しました:", json.dumps(crep, ensure_ascii=False))
                     subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", wav, "-b:a", "320k", f"{OUT}/{name}.mp3"], check=True)
@@ -1604,13 +1602,6 @@ def edit(job):
                     meta["entry_check"] = ers
                     meta["entry_corrected"] = crep
                     log(f"補正したあとの歌い始めの確認（{attempt}回目）:", "合った" if eok else "合わない", json.dumps(ers, ensure_ascii=False))
-            if not eok and all(r_.get("合った") or (r_.get("_pitch_ok") and r_.get("拍") and r_.get("拍") != "拍の途中") for r_ in ers):
-                # 拍だけが違う所は作り直さず、曲を受け取った Mac が、その言葉の声だけを拍の頭（または裏）へ動かして直す
-                # （2026-11-23: YuE2 は楽譜をずらしても 6 割ほどしか指定の拍で歌わず、3 回では直しきれなかった。
-                #   声を BS-RoFormer で抜き出して動かすと、途切れも二重もなく直せることを、本物の曲とユーザーの耳で確かめた）
-                meta["beat_fix_local"] = [r_ for r_ in ers if not r_.get("合った")]
-                log("拍だけが違う所は、Mac の上で声を動かして直します:", "、".join(f"{r_.get('区切り')}の「{r_.get('言葉')}」" for r_ in meta["beat_fix_local"]))
-                eok = True
             if not eok and attempt < tries:
                 # 直しきれなかった所があれば作り直す（3 回まで）
                 log(f"修正 {attempt}回目: 歌い始めを直しきれなかったので作り直します")

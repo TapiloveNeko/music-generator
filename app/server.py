@@ -510,7 +510,8 @@ def take_edit(out_dir, folder):
     meta = json.load(open(os.path.join(out_dir, res["name"] + ".json")))
     new = os.path.join(out_dir, res["name"] + ".mp3")
     # 歌い出しの高さは合っていて拍だけが違う言葉は、Mac の上で、その言葉の声だけを指定の拍へ動かして直す（worker/beat_fix.py。Modal は使わない）
-    if any(not r.get("合った") and r.get("_pitch_ok") for r in (meta.get("entry_check") or [])):
+    # 2026-11-27: 出来上がった音をアプリが書き換える直しはしない（ユーザーの判断）。下は使わない
+    if False and any(not r.get("合った") and r.get("_pitch_ok") for r in (meta.get("entry_check") or [])):
         set_state(phase="歌い出しの拍を直しています")
         try:
             sys.path.insert(0, WORKER)
