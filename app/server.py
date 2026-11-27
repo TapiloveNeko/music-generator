@@ -429,6 +429,13 @@ def run_job(job, folder, resume=False):
             # Modal は最後まで動いたが、渡せる曲がなかった（修正の指示を読み取れなかった・判定に合格しなかった など）
             why = "判定（キー・BPM・声）に合格した曲ができませんでした。"
             er = os.path.join(folder, "edit_result.json")
+            logp = os.path.join(folder, "log.txt")
+            if job["mode"] == "edit" and not os.path.exists(er) and os.path.exists(logp):
+                # 結果を書く前に止まった（アプリの不具合）。判定に落ちたと書かず、止まった理由をそのまま出す（2026-11-27）
+                tail = [l.strip() for l in open(logp, errors="replace").read().splitlines() if l.strip()]
+                err = next((l for l in reversed(tail) if re.match(r"^\w*(Error|Exception)\b", l)), "")
+                if err:
+                    why = "アプリの不具合で、途中で止まりました（" + err[:200] + "）。"
             if os.path.exists(er):
                 r = json.load(open(er))
                 bad = [o for o in r.get("ops", []) if o.get("type") == "unsupported"]
