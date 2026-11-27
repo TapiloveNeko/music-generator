@@ -688,7 +688,14 @@ def judge(wav, key, scale, bpm):
     vr = vocal_ratio(wav)
     ok_key = key is None or (abc_edit.tonic(k) == abc_edit.tonic(key) and s == scale)
     ok_bpm = bpm is None or abs(b - bpm) <= 3
-    return ok_key and ok_bpm and vr >= 0.2, {"key_judged": f"{k} {s}", "bpm_judged": b, "vocal": round(vr, 2)}
+    fails = []   # 何で落ちたか（画面にそのまま出す）
+    if not ok_key:
+        fails.append(f"キーが {k} {s} と判定された（指定 {key} {scale}）")
+    if not ok_bpm:
+        fails.append(f"BPM が {b} と判定された（指定 {bpm}・±3 まで）")
+    if vr < 0.2:
+        fails.append(f"歌声の割合が {vr * 100:.0f}%（20% 以上で合格。歌がほとんど入っていない）")
+    return ok_key and ok_bpm and vr >= 0.2, {"key_judged": f"{k} {s}", "bpm_judged": b, "vocal": round(vr, 2), "judge_fail": fails}
 
 
 def add_timing(wav, meta):
@@ -1378,7 +1385,8 @@ def generate(job):
         if not ok and tries[i] < tries_max:
             queue.append(i)
     json.dump(results, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1)
-    json.dump({"range_failures": range_fail}, open(f"{OUT}/generate_result.json", "w"), ensure_ascii=False)
+    judge_fails = [f"{r['name']}: " + "／".join(json.load(open(f"{OUT}/{r['name']}.json")).get("judge_fail") or []) for r in results if not r.get("ok")]
+    json.dump({"range_failures": range_fail, "judge_fails": judge_fails}, open(f"{OUT}/generate_result.json", "w"), ensure_ascii=False)
 
 
 # ---------------- 修正 ----------------
@@ -1607,6 +1615,8 @@ def edit(job):
                 if changed is not None else None}
         wav = save(name, audio, meta)
         ok, res = judge(wav, key, scale, bpm)
+        if not ok:
+            result["reason"] = f"{attempt} 回目の曲が判定に落ちました: " + "／".join(res.get("judge_fail") or [])
         if ok and changed is None:   # 一部分だけの修正は、差し替えたあとの曲で Mac 側から合わせ直す
             add_timing(wav, meta)
         if ok and targets:

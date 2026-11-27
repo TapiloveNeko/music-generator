@@ -406,8 +406,10 @@ def run_job(job, folder, resume=False):
         else:
             take_songs(out_dir, folder)
         range_fail, judged_any = 0, False   # 参考曲の高さに合わず音にしなかった回数 / 判定まで進んだ曲があったか
+        judge_fails = []   # 判定に落ちた曲と、その理由（画面に出す）
         if os.path.exists(os.path.join(out_dir, "generate_result.json")):
-            range_fail = json.load(open(os.path.join(out_dir, "generate_result.json"))).get("range_failures", 0)
+            _gr = json.load(open(os.path.join(out_dir, "generate_result.json")))
+            range_fail, judge_fails = _gr.get("range_failures", 0), _gr.get("judge_fails") or []
         if os.path.exists(os.path.join(out_dir, "results.json")):
             judged_any = bool(json.load(open(os.path.join(out_dir, "results.json"))))
         client_log = ""
@@ -427,7 +429,10 @@ def run_job(job, folder, resume=False):
         got = any(f.endswith((".mp3", ".flac")) and f != "original.mp3" for f in os.listdir(folder))
         if st == "COMPLETE" and not got:
             # Modal は最後まで動いたが、渡せる曲がなかった（修正の指示を読み取れなかった・判定に合格しなかった など）
-            why = "判定（キー・BPM・声）に合格した曲ができませんでした。"
+            # 何で落ちたかを、そのまま書く（2026-11-27: 「判定（キー・BPM・声）に合格した曲ができませんでした」では何で引っかかったか分からない）
+            why = "曲ができませんでした（落ちた理由が記録に残っていません）。"
+            if judge_fails:
+                why = "作った曲が判定に落ちました:\n" + "\n".join("・" + x for x in judge_fails)
             er = os.path.join(folder, "edit_result.json")
             logp = os.path.join(folder, "log.txt")
             if job["mode"] == "edit" and not os.path.exists(er) and os.path.exists(logp):
@@ -446,10 +451,10 @@ def run_job(job, folder, resume=False):
                 elif r.get("reason"):
                     why = r["reason"] if r["reason"].endswith(("。", "回")) or "\n" in r["reason"] else r["reason"] + "。"
                 elif r.get("ok") is False:
-                    why = "修正した曲が、判定（キー・BPM・声）に合格しませんでした。"
+                    why = "修正した曲が判定に落ちました（落ちた理由が記録に残っていません）。"
             if range_fail:
                 why = (f"参考曲の歌の高さに合うメロディを作れませんでした（合わなかった回数: {range_fail}）。"
-                       + ("ほかの回は、判定（キー・BPM・声）に合格しませんでした。" if judged_any else ""))
+                       + ("ほかの回は、判定に落ちました:\n" + "\n".join("・" + x for x in judge_fails) if judge_fails else ""))
             set_state(running=False, phase="失敗", detail=why)
         elif st != "COMPLETE":
             msg = "Modal での処理が途中で止まりました。"
