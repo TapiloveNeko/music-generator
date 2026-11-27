@@ -541,7 +541,9 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
                 abc, _ = abc_edit.set_first_beat(abc, idx, beats[str(idx)])
                 log(f"書き直し {name}: 入りを{'表拍' if beats[str(idx)] == 'on' else '裏拍'}に合わせた")
             except ValueError as e:
-                raise RangeMismatch(f"{NAME_JA.get(name, name)}の入りを{'表拍' if beats[str(idx)] == 'on' else '裏拍'}にできませんでした（{e}）")
+                # 楽譜の上で前にも後ろにも動かせなければ、修正を止めずにそのまま音にする（出来上がった歌声で拍を確かめ、
+                # 違えば声を動かして直す・直せなければ作り直す）。2026-11-27: ここで止めていたので、何度押しても同じ所で失敗した
+                log(f"書き直し {name}: 楽譜の上では入りを動かせませんでした（{e}）。出来上がった歌声で拍を確かめます")
             lines_ = abc.split("\n"); ba, bb = _block(lines_, idx); blk = lines_[ba:bb]
         if note_midi(ends.get(str(idx))) is not None:   # 歌い終わりの音を指定されていれば、その高さにする
             abc, _ = abc_edit.set_notes(abc, [(idx, -1, note_midi(ends[str(idx)]))])

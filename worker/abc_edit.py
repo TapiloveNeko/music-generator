@@ -602,6 +602,12 @@ def set_first_beat(abc, idx, beat):
         if r == 0:
             return abc, None
         new_t = t0 - r          # まず前の拍の頭へ（前の休みを短くする）
+        try:
+            return _move_first(abc, idx, t0, new_t, beat)
+        except ValueError:
+            # 2026-11-27: 前に休みがない・最初の音が短くて前へ動かせず、修正が 3 回とも失敗した。
+            # 裏拍のときと同じく、反対向き（後ろの拍の頭）にも動かしてみる
+            return _move_first(abc, idx, t0, new_t + BEAT_Q, beat)
     elif beat == "off":
         if r == OFF_Q:
             return abc, None

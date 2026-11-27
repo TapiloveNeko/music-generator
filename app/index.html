@@ -1395,7 +1395,7 @@ function markNew(details, before) {
   const prev = [...before].reverse().find(c => c.role === "assistant" && c.details && c.details.length);
   if (!prev) return details;
   // 言い回しが少し変わっただけの行は「前と同じ」とみなす（かっこの中の補足を除き、2 文字ずつの重なりが 5.5 割以上なら同じ）
-  const norm = t => String(t || "").replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s、。・]/g, "");
+  const norm = t => String(t || "").replace(/^[・\s]+/, "").replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s、。・]/g, "");
   const grams = t => { const g = new Set(); for (let k = 0; k < t.length - 1; k++) g.add(t.slice(k, k + 2)); return g; };
   const sim = (a, b) => { if (a === b) return 1; if (a.length >= 6 && b.length >= 6 && (a.includes(b) || b.includes(a))) return 1;   // 1 行がもう 1 行に含まれていれば同じ
     const A = grams(a), B = grams(b); if (!A.size || !B.size) return 0;
@@ -1443,7 +1443,7 @@ function detailBox(details) {
       (it.section ? `<div class="dsec">${esc(jaTags(tagJa(it.section)))}</div>` : "") +
       (!it.before && !it.after && !it.text ? "" : it.before || it.after
         ? `<div class="${cls(it)}">${tag(it)}<span class="del-text"><span class="before">${esc(jaTags(it.before) || "（なし）")}</span><span class="arrow">→</span><span class="after">${esc(jaTags(it.after) || "（なし）")}</span></span></div>`
-        : `<div class="${cls(it)}">${tag(it)}<span class="del-text">・${esc(jaTags(it.text || ""))}</span></div>`)).join("")).join("");
+        : `<div class="${cls(it)}">${tag(it)}<span class="del-text">・${esc(jaTags(String(it.text || "").replace(/^[・\s]+/, "")))}</span></div>`)).join("")).join("");
   return box;
 }
 // 失敗の表示に「もう一度作り直す」ボタンを付ける。直前に作り直しを頼んだ提案の内容のまま、もう一度作り直す
