@@ -1551,13 +1551,8 @@ def edit(job):
         a, ch = abc_base, changed_base
         for op in [o for o in ops if o.get("type") == "rewrite"]:
             a = rewrite_sections(style, lyrics, a, op, (1.0 if song.get("cfg_scale") is None else float(song["cfg_scale"])), rng, rw_times)
-        if targets:
-            # 歌い始めを指定されたときは、歌詞のない区切り（イントロなど）で声を出させない（歌い始めがずれるため）
-            mute = [i for i, *_ in abc_edit.sections(a) if i not in lyric_sections(lyrics, a) and (abc_edit.section_notes(a).get(i) or [])]
-            if mute:
-                a = abc_edit.silence_sections(a, mute)
-                log("歌詞のない区切りの歌の音を休みにしました:", mute)
-                ch = None if ch is None else sorted(set(ch) | set(mute))
+        # （前は、歌い始めを指定されたとき、YuE2 が書いた楽譜の歌詞のない区切り（イントロなど）の歌の音を休みに書き換えていた。
+        #   2026-11-27: ユーザー「YuE2 が作ったものをアプリで書き換えるのはやめて。指定してから YuE2 が沿って作る分にはいい」。書き換えない）
         if rw_times.get("rewrite_bars_changed") and ch is not None:
             log("書き直した区切りの小節の数が変わったので、曲全体を音にし直します（楽譜はほかの区切りも元のまま）")
             ch = None
