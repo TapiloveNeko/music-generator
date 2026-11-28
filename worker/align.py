@@ -81,43 +81,6 @@ def section_key(name):
     return n.split()[0] if n else ""
 
 
-def syllable_count(lines):
-    """歌詞の行の、歌う音の数（かな 1 音 = 1。小さい「ゃ」などは前の音と 1 つ、小さい「っ」は数えない、「ん」は 1）。
-    読みは _readings と同じ（自作の辞書・Claude に聞いた英語の読み）。読めない漢字は 1 音と数える。
-    2026-11-28: 楽譜の音符の数だけで歌の速さと区切りの長さを決めていたため、歌詞が長くなっても A メロが 8 小節・音符 56 個のままで、
-    約 120 音の歌詞の後ろ半分を YuE2 が B メロの所にはみ出して歌っていた。区切りの長さは歌詞の音の数から決める"""
-    n = 0
-    for line in lines:
-        for _, rom in _readings(line):
-            if rom == WILD:
-                n += 1
-                continue
-            r = rom.lower()
-            n += len(re.findall(r"[aiueo]", r)) + len(re.findall(r"n(?![aiueoy])", r))
-    return n
-
-
-def section_syllables(lyrics, abc):
-    """{区切りの番号: その区切りの歌詞の音の数}（歌詞の見出しと区切りは、名前と何回目かで対応させる。歌詞のない区切りは入れない）"""
-    import abc_edit
-    have, cnt, cur = {}, {}, None
-    for l in lyrics.splitlines():
-        m = TAG.match(l)
-        if m:
-            k = section_key(m.group(1))
-            cnt[k] = cnt.get(k, 0) + 1
-            cur = (k, cnt[k])
-            have[cur] = []
-        elif cur is not None and l.strip():
-            have[cur].append(l.strip())
-    out = {}
-    for i, name, occ, *_ in abc_edit.sections(abc):
-        lines = have.get((section_key(name), occ))
-        if lines:
-            out[i] = syllable_count(lines)
-    return out
-
-
 # ---------------- 1. 楽譜から ----------------
 def score_sections(abc):
     """[(名前, 開始秒, 終了秒, [(音符の開始秒, 長さ秒)...])]。歌の音符のある部分だけ"""
