@@ -485,7 +485,11 @@ $("toastClose").onclick = () => { $("toast").hidden = true; };
 
 function updateHints() {
   const n = Math.min(10, Math.max(1, +$("n_songs").value || 1));
-  $("estimate").textContent = `キーやBPMが指定と違う曲は自動で作り直し、3回作ってもだめならその曲は届きません。費用は1回作るごとに約0.1ドル（Modalの毎月の無料分から）。`;
+  const baseHint = `キーやBPMが指定と違う曲は自動で作り直し、3回作ってもだめならその曲は届きません。`;
+  $("estimate").textContent = baseHint;
+  // Modal の料金の見積もり（Modal を使わなくなったら、この 3 行と「modal_cost」の行を消す）。案数を続けて変えたときは、最後の分だけ出す
+  const tag = (updateHints.costTag = (updateHints.costTag || 0) + 1); $("estimate").style.whiteSpace = "pre-line";
+  fetch(`/modal_cost?mode=generate&n_songs=${n}`).then(r => r.json()).then(j => { if (tag === updateHints.costTag) $("estimate").textContent = baseHint + "\n" + j.text; }).catch(() => {});
   const mode = $("lyrics_mode").value;
   document.querySelectorAll(".seg-btn").forEach(b => { b.classList.toggle("active", b.dataset.mode === mode); b.setAttribute("aria-checked", b.dataset.mode === mode); });
   $("lyricsWrite").hidden = mode !== "write";
@@ -1330,6 +1334,7 @@ function renderChat(r, x) {
     const canRun = m.role === "assistant" && m.ready && m.ops && m.ops.length && i === log.length - 1;
     // 作り直せる返事（ボタンが出る返事）だけ、会話の返事のすぐ下に決まった一文を付ける（Claude には締めの文を書かせない）
     if (canRun) { const q = document.createElement("div"); q.className = "msg-ask"; q.textContent = "以下の内容で作り直しますか？"; d.appendChild(q); }
+    if (canRun && m.modal_cost) { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.textContent = m.modal_cost; d.appendChild(c); }   // Modal の料金の見積もり
     if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(markNew(details, chainBefore(r, x).concat(log.slice(0, i)))));
     if (m.role === "assistant" && m.changed && m.changed.length) {
       // アプリの Claude がソースコードを直したとき: 変えたファイルと中身、取り消すボタン
@@ -1551,7 +1556,7 @@ async function runChat(r, x) {
     } else {
       // 送信待ちの文より前（返事を待っていた文のすぐあと）に返事を入れる
       const at = x.chat.indexOf(mine[mine.length - 1]) + 1;
-      x.chat.splice(at, 0, {role: "assistant", text: j.reply_ja, ops: j.ops, ready: j.ready, details: j.details || [], instructions: j.instructions_ja || "",
+      x.chat.splice(at, 0, {role: "assistant", text: j.reply_ja, ops: j.ops, ready: j.ready, details: j.details || [], instructions: j.instructions_ja || "", modal_cost: j.modal_cost || "",
         changed: j.changed || [], diff: j.diff || "", commit: j.commit || null});
     }
   } catch (e) {

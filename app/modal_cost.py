@@ -1,0 +1,246 @@
+"""Modal の料金の見積もりと記録（2026-11-28 ユーザーの指示）
+
+★ Modal を使わなくなったら、このファイルと、ほかのファイルの「modal_cost」と書いた行を消すだけで外せる
+  （server.py の 6 か所・index.html の 2 か所。どれも「Modal の料金の見積もり」の印を付けてある）
+
+やること
+  1. 見積もり: 曲を作る・直すボタンを押す前に、Modal を何ドル使いそうかを出す
+     ・必ずかかる分（起動・楽譜・曲の最後まで作る・最後の確かめ）
+     ・歌い出しの指定ごとの作り直しの分（1 回で合う確率と、1 回の作り直しの時間から、何回かかるかを見込む）
+       同じ歌い出しの作り直しは STEP_BUDGET_USD（0.3 ドル）で止まる（worker/yue2_job.py と同じ決まり）
+     ・目安（真ん中の値）・運が悪いとき（10 回に 1 回）・0.3 ドルで止まって失敗する確率 を、くじ引きを何度もして出す
+  2. 記録: 作り終わったら、見積もり・実際にかかった時間・歌い出しごとの作り直しの回数と合否を、記録のファイルに足す
+  3. 実際の料金: Modal の料金の明細（modal billing report）から、その回の本当の料金を取ってきて、記録に書き足す
+     （明細は 1 日ごとの区切りで、その日が終わるまで出ないので、翌日以降に取る。それまではログの時間 × GPU の料金）
+  4. 見積もりに使う数字（確率・時間）は、記録がたまるほど実際の値に近づける（最初は過去の記録から決めた値）
+"""
+import glob
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+from datetime import date, datetime, timedelta
+
+APP = os.path.dirname(os.path.abspath(__file__))
+LOGS = os.path.join(APP, "_logs")
+RECORDS = os.path.join(LOGS, "modal_cost_records.jsonl")   # 1 行 = 1 回
+MODAL = os.path.join(os.path.dirname(APP), ".venv311", "bin", "modal")
+
+GPU_USD_PER_SEC = 0.000542    # L40S（Modal の料金表 2026-11-28。worker/modal_yue2.py の GPU）
+OTHER_FACTOR = 1.05           # GPU のほかの CPU・メモリ・通信の分（11 月の明細で GPU の約 5%）
+STEP_BUDGET_USD = 0.30        # 同じ歌い出しの作り直しの上限（worker/yue2_job.py の STEP_BUDGET_USD と同じ）
+GENERATE_TRIES = 3            # 新しく作るとき、1 曲につき作る回数の上限（server.py の TRIES_PER_SONG と同じ）
+
+# 最初の値（記録がないときに使う）。2026-11-16〜27 の記録から決めた
+DEFAULTS = {
+    "overhead_sec": 60,          # Modal の起動・AI の読み込み（ログの「全体」に入らない分を含む）
+    "generate_try_sec": 150,     # 新しく作るとき、1 回作る（楽譜・音・判定）時間
+    "generate_pass": 0.7,        # 新しく作るとき、1 回でキー・BPM の判定に通る確率
+    "edit_base_sec": 250,        # 直すとき、作り直しの分を除いた時間（楽譜の書き直し・曲の最後まで作る・最後の確かめ）
+    "step_sec_a": 15.0,          # 歌い出しの作り直し 1 回の時間 = a + b × 歌い出しの位置（秒）
+    "step_sec_b": 0.25,
+    # 歌い出しが 1 回で合う確率（指定の種類ごと）。過去の結果: 高さは約 9 割、拍は 4〜6 割
+    "pass": {"pitch": 0.9, "beat": 0.5, "both": 0.45},
+}
+PRIOR_WEIGHT = 5   # 記録が少ないうちは最初の値を重んじる（最初の値を 5 回分の記録とみなして平均する）
+
+
+# ---------------- 記録から、見積もりに使う数字を作る ----------------
+def _records():
+    if not os.path.exists(RECORDS):
+        return []
+    out = []
+    for line in open(RECORDS, encoding="utf-8"):
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def _blend(default, values, weight=PRIOR_WEIGHT):
+    values = [v for v in values if v is not None]
+    return (default * weight + sum(values)) / (weight + len(values))
+
+
+def model():
+    """見積もりに使う数字（最初の値に、記録の実際の値を混ぜたもの）"""
+    rs = _records()
+    m = json.loads(json.dumps(DEFAULTS))
+    gen = [r for r in rs if r.get("mode") == "generate" and r.get("gpu_sec")]
+    m["generate_try_sec"] = _blend(DEFAULTS["generate_try_sec"], [r["gpu_sec"] / max(1, r.get("tries") or 1) for r in gen])
+    m["generate_pass"] = _blend(DEFAULTS["generate_pass"], [r.get("passed", 0) / max(1, r.get("tries") or 1) for r in gen])
+    ed = [r for r in rs if r.get("mode") == "edit" and r.get("gpu_sec")]
+    m["edit_base_sec"] = _blend(DEFAULTS["edit_base_sec"], [r["gpu_sec"] - sum(a.get("sec", 0) for a in r.get("steps", [])) for r in ed])
+    steps = [a for r in ed for a in r.get("steps", []) if a.get("sec")]
+    if len(steps) >= 3:
+        # 1 回の時間を、歌い出しの位置に比例する形に合わせる（最小二乗）。最初の値も 5 回分として混ぜる
+        xs = [a.get("pos", 0) for a in steps] + [20.0] * PRIOR_WEIGHT + [100.0] * PRIOR_WEIGHT
+        ys = [a["sec"] for a in steps] + [DEFAULTS["step_sec_a"] + DEFAULTS["step_sec_b"] * 20] * PRIOR_WEIGHT \
+            + [DEFAULTS["step_sec_a"] + DEFAULTS["step_sec_b"] * 100] * PRIOR_WEIGHT
+        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+        vx = sum((x - mx) ** 2 for x in xs)
+        b = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / vx if vx else DEFAULTS["step_sec_b"]
+        m["step_sec_a"], m["step_sec_b"] = max(1.0, my - b * mx), max(0.0, b)
+    for kind in ("pitch", "beat", "both"):
+        tries = [a for a in steps if a.get("kind") == kind]
+        m["pass"][kind] = _blend(DEFAULTS["pass"][kind], [1.0 if a.get("ok") else 0.0 for a in tries])
+    m["n_records"] = len(rs)
+    return m
+
+
+# ---------------- 見積もり ----------------
+def entries(ops, abc):
+    """修正の操作から、歌い出しの指定を集める: [(種類 pitch|beat|both, 楽譜の上での位置 秒)]（yue2_job.entry_targets と同じ読み方）"""
+    sys.path.insert(0, os.path.join(os.path.dirname(APP), "worker"))
+    import abc_edit
+    starts = {s[0]: s[3] for s in abc_edit.sections(abc)} if abc else {}
+    t = {}
+    for op in ops or []:
+        if not isinstance(op, dict):
+            continue
+        if op.get("type") == "rewrite":
+            for x in (op.get("pin") or []) + [dict(y, where="first") for y in (op.get("starts") or [])]:
+                if isinstance(x, dict) and x.get("where", "first") == "first" and x.get("note"):
+                    t.setdefault(int(x["section"]), set()).add("pitch")
+            for x in op.get("beat") or []:
+                if isinstance(x, dict) and x.get("beat") in ("on", "off"):
+                    t.setdefault(int(x["section"]), set()).add("beat")
+    return [("both" if k == {"pitch", "beat"} else next(iter(k)), float(starts.get(i, 0.0))) for i, k in sorted(t.items())]
+
+
+def estimate(mode, ops=None, abc=None, n_songs=1, sims=4000):
+    """{目安・運が悪いとき・失敗する確率・文}。mode: generate（新しく作る）か edit（直す）"""
+    m = model()
+    usd = lambda sec: sec * GPU_USD_PER_SEC * OTHER_FACTOR
+    rng = random.Random(0)
+    costs, fails = [], 0
+    ent = entries(ops, abc) if mode == "edit" else []
+    for _ in range(sims):
+        sec, failed = m["overhead_sec"], False
+        if mode == "generate":
+            for _s in range(max(1, int(n_songs))):
+                for _t in range(GENERATE_TRIES):
+                    sec += m["generate_try_sec"]
+                    if rng.random() < m["generate_pass"]:
+                        break
+        else:
+            sec += m["edit_base_sec"]
+            for kind, pos in ent:
+                one = m["step_sec_a"] + m["step_sec_b"] * pos   # 作り直し 1 回の時間
+                spent = 0.0
+                while True:
+                    sec += one; spent += one
+                    if rng.random() < m["pass"][kind]:
+                        break
+                    if usd(spent) >= STEP_BUDGET_USD:
+                        failed = True
+                        break
+                if failed:
+                    break   # ここで止めて、曲は最後まで作らない
+            if failed:
+                sec -= m["edit_base_sec"] * 0.6   # 最後まで作る・最後の確かめの分はかからない（楽譜の書き直しの分は残る）
+        costs.append(usd(sec)); fails += failed
+    costs.sort()
+    mid, bad = costs[len(costs) // 2], costs[int(len(costs) * 0.9)]
+    fail_p = fails / sims
+    text = f"Modal の料金の見積もり: 目安 {mid:.2f} ドル（運が悪いと {bad:.2f} ドル）"
+    if mode == "edit" and ent:
+        text += f"・歌い出しの指定 {len(ent)} か所" + (f"・0.3 ドルで止まって失敗する確率 {fail_p * 100:.0f}%" if fail_p >= 0.005 else "")
+    text += f"（これまでの記録 {m['n_records']} 回をもとに計算。" + ("記録が少ないうちは粗い目安です）" if m["n_records"] < 10 else "）")
+    last = last_comparison()
+    if last:
+        text += "\n" + last
+    return {"mid": round(mid, 3), "p90": round(bad, 3), "fail_prob": round(fail_p, 3), "entries": len(ent), "text": text}
+
+
+# ---------------- 記録 ----------------
+def record_run(folder, job, client_log_text, ok):
+    """作り終わった回を記録に足す。folder: 曲の一時置き場（_inbox/名前）。client_log_text: Modal の手元の記録の全文"""
+    name = os.path.basename(folder)
+    log_p = os.path.join(LOGS, name + ".txt")
+    log = open(log_p, errors="replace").read() if os.path.exists(log_p) else ""
+    m_ = re.findall(r"全体 (\d+)秒", log)
+    rec = {"name": name, "mode": job.get("mode"), "at": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": bool(ok),
+           "estimate": job.get("modal_cost_estimate"), "gpu_sec": int(m_[-1]) if m_ else None,
+           "app_ids": sorted(set(re.findall(r"\bap-[A-Za-z0-9]{10,}\b", client_log_text or ""))), "billed_usd": None}
+    if rec["gpu_sec"]:
+        rec["log_usd"] = round((rec["gpu_sec"] + DEFAULTS["overhead_sec"]) * GPU_USD_PER_SEC * OTHER_FACTOR, 4)
+    if rec["mode"] == "generate":
+        # ログの「曲1（1回目）合格: …」「曲1（2回目）不合格: …」の行を数える
+        rec["tries"] = len(re.findall(r"^曲\d+（\d+回目）(?:合格|不合格)", log, flags=re.M)) or None
+        rec["passed"] = len(re.findall(r"^曲\d+（\d+回目）合格", log, flags=re.M))
+    else:
+        # 歌い出しの作り直しの記録（yue2_job が回ごとの json の times.stepwise に残す）
+        steps = []
+        abc = (job.get("song") or {}).get("abc")
+        sys.path.insert(0, os.path.join(os.path.dirname(APP), "worker"))
+        import abc_edit
+        starts = {s[0]: s[3] for s in abc_edit.sections(abc)} if abc else {}
+        kinds = {}
+        for kind, pos in entries(job.get("ops"), abc):
+            kinds[round(pos, 2)] = kind
+        for f in sorted(glob.glob(os.path.join(LOGS, name + "_tries", "*.json"))):
+            try:
+                st = (json.load(open(f)).get("times") or {}).get("stepwise") or []
+            except ValueError:
+                continue
+            for a in st:
+                if a.get("回"):
+                    pos = float(starts.get(a.get("区切り"), 0.0))
+                    steps.append({"pos": pos, "kind": kinds.get(round(pos, 2), "both"), "ok": bool(a.get("合った")), "sec": a.get("かかった秒")})
+        rec["steps"] = steps
+    os.makedirs(LOGS, exist_ok=True)
+    with open(RECORDS, "a", encoding="utf-8") as fp:
+        fp.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return rec
+
+
+def fill_billing():
+    """実際の料金がまだ入っていない回（前の日までのもの）に、Modal の料金の明細から本当の料金を書き足す"""
+    rs = _records()
+    todo = [r for r in rs if r.get("billed_usd") is None and r.get("app_ids") and r.get("at", "")[:10] < date.today().isoformat()]
+    if not todo or not os.path.exists(MODAL):
+        return 0
+    start = min(r["at"][:10] for r in todo)
+    try:
+        out = subprocess.run([MODAL, "billing", "report", "--start", start, "--end", date.today().isoformat(), "--json"],
+                             capture_output=True, text=True, timeout=120).stdout
+        rows = json.loads(out)
+    except Exception:  # noqa: BLE001  明細が取れなければ、次の機会にまた取る
+        return 0
+    by_id = {}
+    for x in rows:
+        by_id[x["object_id"]] = by_id.get(x["object_id"], 0.0) + float(x["cost"])
+    n = 0
+    for r in rs:
+        if r in todo and any(i in by_id for i in r["app_ids"]):
+            r["billed_usd"] = round(sum(by_id.get(i, 0.0) for i in r["app_ids"]), 4); n += 1
+    if n:
+        with open(RECORDS, "w", encoding="utf-8") as fp:
+            for r in rs:
+                fp.write(json.dumps(r, ensure_ascii=False) + "\n")
+    return n
+
+
+def actual_usd(r):
+    return r.get("billed_usd") if r.get("billed_usd") is not None else r.get("log_usd")
+
+
+def last_comparison():
+    """前の回の「見積もり → 実際」の一文"""
+    rs = [r for r in _records() if r.get("estimate") and actual_usd(r) is not None]
+    if not rs:
+        return ""
+    r = rs[-1]
+    how = "Modal の明細" if r.get("billed_usd") is not None else "記録の時間からの計算。明細は翌日以降に反映"
+    return f"前回（{r['at'][5:16]}）: 見積もり {r['estimate'].get('mid', 0):.2f} ドル → 実際 {actual_usd(r):.2f} ドル（{how}）"
+
+
+if __name__ == "__main__":
+    # 手元で確かめる: python modal_cost.py → 新しく 1 曲作るときと、記録の数を出す
+    print(json.dumps(model(), ensure_ascii=False, indent=1))
+    print(estimate("generate", n_songs=1)["text"])

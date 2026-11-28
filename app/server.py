@@ -31,6 +31,7 @@ sys.dont_write_bytecode = True  # __pycache__ を作らない
 sys.path.insert(0, APP)
 import splice  # noqa: E402
 import claude_bridge  # noqa: E402
+import modal_cost  # noqa: E402  Modal の料金の見積もり（Modal を使わなくなったら、この行と「modal_cost」の行を消す）
 sys.path.insert(0, WORKER)
 import abc_edit  # noqa: E402
 import align as align_lib  # noqa: E402  （辞書で読めない言葉を調べるのに使う）
@@ -412,9 +413,10 @@ def run_job(job, folder, resume=False):
             range_fail, judge_fails = _gr.get("range_failures", 0), _gr.get("judge_fails") or []
         if os.path.exists(os.path.join(out_dir, "results.json")):
             judged_any = bool(json.load(open(os.path.join(out_dir, "results.json"))))
-        client_log = ""
+        client_log, client_full = "", ""
         if os.path.exists(os.path.join(tmp, "client.log")):
-            client_log = "".join(open(os.path.join(tmp, "client.log"), errors="replace").readlines()[-15:])
+            client_full = open(os.path.join(tmp, "client.log"), errors="replace").read()
+            client_log = "".join(client_full.splitlines(True)[-15:])
         shutil.rmtree(tmp, ignore_errors=True)
         s = dict(state)
         timing = {"合計(秒)": round(time.time() - s["pushed_at"])}
@@ -427,6 +429,10 @@ def run_job(job, folder, resume=False):
                 info[k] = job[k]
         json.dump(info, open(os.path.join(folder, "settings.json"), "w"), ensure_ascii=False, indent=1)
         got = any(f.endswith((".mp3", ".flac")) and f != "original.mp3" for f in os.listdir(folder))
+        try:
+            modal_cost.record_run(folder, job, client_full, got)   # Modal の料金の見積もり: 見積もりと実際を記録に足す
+        except Exception as e:  # noqa: BLE001
+            print("Modal の料金の記録に失敗:", repr(e), flush=True)
         if st == "COMPLETE" and not got:
             # Modal は最後まで動いたが、渡せる曲がなかった（修正の指示を読み取れなかった・判定に合格しなかった など）
             # 何で落ちたかを、そのまま書く（2026-11-27: 「判定（キー・BPM・声）に合格した曲ができませんでした」では何で引っかかったか分からない）
@@ -685,6 +691,13 @@ def index():
                         headers={"Cache-Control": "no-store"})
 
 
+@api.get("/modal_cost")
+def modal_cost_estimate(mode: str = "generate", n_songs: int = 1):
+    """Modal の料金の見積もり（新しく作るときの画面用）。前の日までの回の実際の料金も、ついでに明細から取ってくる"""
+    threading.Thread(target=modal_cost.fill_billing, daemon=True).start()
+    return modal_cost.estimate("generate" if mode != "edit" else "edit", n_songs=max(1, min(10, n_songs)))
+
+
 @api.get("/capabilities")
 def capabilities():
     """できること・できないことの一覧（画面の「できること」。修正の会話の Claude も同じファイルを読む）"""
@@ -776,6 +789,10 @@ def generate(body: GenerateForm):
         return error(400, "「どんな曲を作るか」が空です")
     if not job["auto_lyrics"] and not form["lyrics"].strip():
         return error(400, "歌詞が空です。歌詞を書くか、「おまかせ」を選んでください")
+    try:
+        job["modal_cost_estimate"] = modal_cost.estimate("generate", n_songs=job.get("n_songs", 1))   # Modal の料金の見積もり
+    except Exception:  # noqa: BLE001
+        pass
     key_part = (parsed["key_text"] or "キー指定なし").replace(" ", "")
     name = time.strftime("%Y%m%d-%H%M%S") + f"_{key_part}_" + (f"BPM{job['bpm']}" if job["bpm"] else "BPM指定なし")
     folder = os.path.join(SONGS, name)
@@ -823,6 +840,11 @@ def chat(body: ChatForm):
     try:
         secs = abc_edit.sections(meta["abc"])
         out = claude_bridge.chat(meta, secs, form["history"], form["message"].strip(), dev=dev)
+        if out.get("ready") and out.get("ops"):
+            try:
+                out["modal_cost"] = modal_cost.estimate("edit", out["ops"], meta.get("abc"))["text"]   # Modal の料金の見積もり
+            except Exception:  # noqa: BLE001
+                pass
         if not dev:
             return out
     except claude_bridge.ClaudeError as e:
@@ -1154,6 +1176,10 @@ def edit(body: EditForm):
     ops = [o for o in form["ops"] if not (isinstance(o, dict) and o.get("type") == "title")]   # タイトルは曲の作り直しに関係ない
     job = {"mode": "edit", "request": form["request"].strip(), "song": keep, "max_tries": EDIT_TRIES,
            "ops": ops, "summary": form["summary"]}
+    try:
+        job["modal_cost_estimate"] = modal_cost.estimate("edit", ops, keep.get("abc"))   # Modal の料金の見積もり
+    except Exception:  # noqa: BLE001
+        pass
     settings = {"form": {"prompt": meta.get("description", ""), "edit_request": form["request"].strip(),
                          "edit_of": form["song_title"], "edit_root": form["edit_root"], "edit_parent": form["edit_parent"],
                          "new_title": form["new_title"].strip(), "edit_request_summarized": bool(form["summarized"])},

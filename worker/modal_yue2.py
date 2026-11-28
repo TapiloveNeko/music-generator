@@ -35,7 +35,9 @@ models = modal.Volume.from_name("music-gen-models", create_if_missing=True)
 app = modal.App("music-gen-yue2", image=image)
 
 
-@app.function(gpu=GPU, timeout=12 * 3600, volumes={"/models": models})
+# scaledown_window=2: 処理が終わったあと、GPU を待たせておく時間を最短（2 秒）にする。Modal の標準は 60 秒で、その待ち時間も料金がかかる。
+# 1 回の修正で呼ぶのは 1 回だけなので、待たせておいても使い回すことはない（2026-11-28 ユーザー「重複して消費してたら大損」）
+@app.function(gpu=GPU, timeout=12 * 3600, volumes={"/models": models}, scaledown_window=2)
 def run(job: dict) -> dict:
     import glob
     import subprocess

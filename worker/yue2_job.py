@@ -633,7 +633,188 @@ def adjusted_range(rng, adjust):
     return {"targets": targets, "floor": floor}
 
 
-def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melody_shift=0, range_target=None, keep_tokens=None):
+TOK_RATE = 25            # YuE2 の音の記号は 1 秒に 25 個（48000 Hz ÷ 1920）
+STEP_BUDGET_USD = 0.30   # 途中で確かめるとき、同じ歌い出しの作り直しに使ってよい GPU の料金（ドル）。超えたら失敗にする
+                         # （2026-11-28 ユーザー「回数ではなく、0.3 ドル使っても同じ箇所で修正を繰り返していたら失敗判定に」）
+STEP_MAX_TRIES = 40      # 料金が測れないときの安全のための上限（ふつうは料金の上限が先に来る）
+# GPU の 1 秒あたりの料金（ドル。Modal の料金表 2026-11-28 に確かめた値）。名前に含まれる文字で選ぶ
+GPU_USD_PER_SEC = [("H100", 0.001097), ("A100", None), ("L40S", 0.000542), ("A10", 0.000306), ("L4", 0.000222), ("T4", 0.000164)]
+
+
+def gpu_usd_per_sec():
+    """今の GPU の 1 秒あたりの料金（ドル）。分からなければ L40S の料金（今使っている GPU）"""
+    try:
+        name = torch.cuda.get_device_name(0)
+        for key, usd in GPU_USD_PER_SEC:
+            if key in name:
+                if key == "A100":
+                    return 0.000694 if torch.cuda.get_device_properties(0).total_memory > 50 * 1024 ** 3 else 0.000583
+                return usd
+    except Exception:  # noqa: BLE001
+        pass
+    return 0.000542
+STEP_CUT = 6.0           # 楽譜の上で区切りが始まる位置の何秒先まで作ってから確かめるか（YuE2 の歌は楽譜より 1.2〜2.9 秒早い）
+
+
+def librosa_note(m):
+    import librosa
+    return librosa.midi_to_note(int(m))
+
+
+STEP_EXTEND = 3          # 歌い出しのあとに十分な音がないとき、作り足して確かめ直す上限
+STEP_MARGIN = 4.0        # 見つかった歌い出しのあとに、これだけの秒数の音がなければ、作り足して確かめ直す
+STEP_MAX_TAIL = 12.0     # 見つかった歌い出しのあとに、これより長く音があれば、短く切り直して確かめ直す
+
+
+def stable_entry_check(upto, end0, meta, idx, want, bpm):
+    """途中までの音で歌い出しを確かめる。(合ったか, 結果, 確かめた回数)
+    まず楽譜の上で区切りが始まる位置の STEP_CUT 秒先まで作って確かめる。見つかった歌い出しのあとの音が STEP_MARGIN 秒より短い
+    （本物の歌い出しがもっと後ろにあって、手前の別の音を取り違えているかもしれない）か、STEP_MAX_TAIL 秒より長い（当てはめがずれる）ときは、
+    見つかった所の STEP_CUT + 1 秒先で切り直して確かめ直す。
+    2026-11-28 に残っている修正の出力で確かめたこと:
+      ・楽譜の開始 + 6 秒で切ると、22 か所中 20 か所で曲全体での答えと同じ。違った 2 か所は、前の区切りの歌詞がはみ出して本物の歌い出しが
+        切った所より後ろにあり、切った所の 0.6〜3 秒手前の音を取り違えていた
+      ・音を長く足すほど（歌詞は歌い出しの行までなので）当てはめがずれ、答えが行ったり来たりした。音は必要以上に長くしない
+    upto(秒) は、その秒まで作った音のファイル・実際の長さ・曲が終わったか を返す"""
+    end, r0, ok = end0, {}, False
+    for k in range(STEP_EXTEND + 1):
+        wav, real_end, ended = upto(end)
+        ok, rs = check_entry_partial(wav, meta, idx, want, bpm)
+        r0 = rs[0] if rs else {}
+        t_ = r0.get("_onset") or r0.get("_t0") or r0.get("秒")
+        if ended:
+            return ok, r0, k + 1   # 曲の終わりまで作った（これ以上足せない）
+        if t_ is None:
+            end = real_end + STEP_CUT
+            continue
+        if float(t_) > real_end - STEP_MARGIN or real_end - float(t_) > STEP_MAX_TAIL:
+            # 歌い出しのあとの音が短すぎる（本物はもっと後ろかもしれない）か、長すぎる（歌詞は歌い出しの行までなので当てはめがずれる）。
+            # 見つかった所の STEP_CUT + 1 秒先で切り直して確かめ直す
+            # （2026-11-28: YuE2 が楽譜より 25 秒早く歌った回で、歌い出しのあとに 31 秒の音が付き、7 秒後ろの別の音を取り違えた）
+            nxt = float(t_) + STEP_CUT + 1.0
+            if abs(nxt - real_end) < 0.5:
+                return ok, r0, k + 1
+            end = nxt
+            continue
+        return ok, r0, k + 1
+    r0 = dict(r0, 結果="作り足しても、歌い出しのあとに十分な音がそろわなかった")
+    return False, r0, STEP_EXTEND + 1
+
+
+class StepwiseFailed(Exception):
+    """途中で確かめながら作ったが、ある歌い出しの作り直しに STEP_BUDGET_USD ドル使っても指定どおりにならなかった"""
+
+
+def _partial_audio(p, plan, tokens):
+    """音の記号の途中までを音にする（曲全体を音にするときと同じ方法・同じ乱数）。48kHz の音"""
+    from yue2.pipeline import SemanticResult
+    from yue2.nar import synthesize as nar_synth
+    gc.collect(); torch.cuda.empty_cache()
+    if big_gpu():
+        lat = p.synthesize(SemanticResult(plan, list(tokens), {}, False))
+    else:
+        torch.cuda.set_per_process_memory_fraction(1.0, 0)
+        model = p._load_model(for_nar=True)
+        lat = nar_synth(model, plan.prefix, list(tokens), plan.request.seed, steps=p.generation_config.ode_steps,
+                        context=p.generation_config.context, offload_ar=True, query_chunk_size=512).detach().float().cpu().numpy()
+        del model
+    audio = p.decode(lat)
+    del lat
+    gc.collect(); torch.cuda.empty_cache()
+    return audio
+
+
+def _gen_more(p, req, plan, kept, n_more, seed):
+    """kept（音の記号）の続きを n_more 個まで作る（n_more が None なら曲の終わりまで）。(新しく作った記号, 曲が終わったか)"""
+    import dataclasses
+    from yue2.protocol import CODEC_OFFSET, negative_prefix, resolve_sampling
+    samp = resolve_sampling(None, p.generation_config.semantic)
+    k = [int(x) + CODEC_OFFSET for x in kept]
+    left = max(samp.min_tokens + 1, samp.max_tokens - len(kept))
+    samp = dataclasses.replace(samp, max_tokens=min(left, n_more) if n_more else left,
+                               min_tokens=min(samp.min_tokens, n_more - 1) if n_more else samp.min_tokens)
+    neg = negative_prefix(req, p.tokenizer, plan.abc_ids) if req.guidance != 1 else None
+    ids, _timing, trunc = p._generate(plan.prefix + k, samp, seed, "semantic",
+                                      negative=(neg + k) if neg is not None else None, cfg_scale=req.guidance,
+                                      legacy_off=req.cot == "off")
+    return [int(x) - CODEC_OFFSET for x in ids], not trunc
+
+
+def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None):
+    """歌い出しを 1 か所ずつ確かめながら、音の記号を曲の終わりまで作る。(SemanticResult か None, 記録)"""
+    from yue2.pipeline import SemanticResult
+    abc = plan.abc
+    secs = abc_edit.sections(abc)
+    sung = lyric_sections(lyrics, abc)
+    order = []
+    for idx, want in targets.items():
+        j = next((i for i, *_ in secs if i >= idx and i in sung), None)
+        if j is not None:
+            order.append((secs[j][3], idx, want))
+    order.sort()
+    kept = list(keep_tokens or [])
+    st_log = []
+    rng_ = random.Random(req.seed)
+    for start, idx, want in order:
+        n_cut = int((start + STEP_CUT) * TOK_RATE)
+        if len(kept) >= n_cut:
+            continue   # 前の回からそのまま使う部分に、この歌い出しが入っている（そこは前の回で合っていた）
+        base = list(kept)   # この歌い出しを作り直すときに戻る所
+        ok_ = False
+        t_start, usd_rate, t_ = time.time(), gpu_usd_per_sec(), 0
+        while t_ < STEP_MAX_TRIES:
+            spent = (time.time() - t_start) * usd_rate   # この歌い出しの作り直しに使った GPU の料金（ドル）
+            if t_ > 0 and spent >= STEP_BUDGET_USD:
+                st_log.append({"区切り": idx, "結果": f"同じ歌い出しの作り直しに {spent:.2f} ドル使っても合わなかった", "使った料金": round(spent, 3)})
+                break
+            t_ += 1
+            s_ = rng_.randrange(2 ** 31)
+            t0 = time.time()
+            new, ended = _gen_more(p, req, plan, base, n_cut - len(base), s_)
+            toks = base + new
+            if ended and len(toks) < n_cut:
+                st_log.append({"区切り": idx, "回": t_, "結果": "歌い出しの前に曲が終わった"})
+                continue
+            wav = f"{OUT}/_step.wav"
+            meta = {"lyrics": lyrics, "abc": abc}
+            st_ = {"toks": toks, "ended": ended}
+
+            def upto(end_sec):
+                # end_sec 秒まで音の記号を作り足して音にする（作り足した記号は、この回の続きとしてそのまま使う）
+                need = int(end_sec * TOK_RATE) - len(st_["toks"])
+                if need > 0 and not st_["ended"]:
+                    more, st_["ended"] = _gen_more(p, req, plan, st_["toks"], need, s_)
+                    st_["toks"] = st_["toks"] + more
+                # 確かめに使う音は end_sec 秒まで（短く切り直すときは、作った記号は残したまま、音だけ短くする）
+                n_ = min(len(st_["toks"]), int(end_sec * TOK_RATE))
+                sf.write(wav, _partial_audio(p, plan, st_["toks"][:n_]), SR)
+                return wav, n_ / TOK_RATE, st_["ended"] and n_ >= len(st_["toks"])
+            ok_, r0, n_chk = stable_entry_check(upto, n_cut / TOK_RATE, meta, idx, want, bpm)
+            toks = st_["toks"]
+            st_log.append({"区切り": idx, "回": t_, "合った": ok_, "確かめた回数": n_chk, "言葉": r0.get("言葉"), "秒": r0.get("秒"), "高さ": r0.get("高さ"),
+                           "拍": r0.get("拍"), "かかった秒": round(time.time() - t0)})
+            log(f"途中の確かめ（区切り {idx}・{t_} 回目）:", json.dumps(st_log[-1], ensure_ascii=False))
+            if ok_:
+                kept = toks
+                break
+            # 外れたら、外れた歌い出しの 1.5 秒手前まではそのまま使い、その先から作り直す（2 回続けて外れたら、前の歌い出しの所まで戻る）
+            # 回ごとに交互に: 外れた歌い出しの 1.5 秒手前から作り直す回と、前の歌い出しの所まで戻って作り直す回
+            on_ = r0.get("_onset") or r0.get("_t0")
+            if on_ and t_ % 2 == 1 and (on_ - 1.5) * TOK_RATE > len(kept):
+                base = toks[:int((on_ - 1.5) * TOK_RATE)]
+            else:
+                base = list(kept)
+        try:
+            os.remove(f"{OUT}/_step.wav")
+        except OSError:
+            pass
+        if not ok_:
+            return None, st_log
+    new, _ended = _gen_more(p, req, plan, kept, None, rng_.randrange(2 ** 31))
+    return SemanticResult(plan, kept + new, {}, False), st_log
+
+
+def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melody_shift=0, range_target=None, keep_tokens=None, stepwise=None):
     """abc があればその楽譜で、なければ head（冒頭）に続けて YuE2 に楽譜を書かせてから、音にする。(音, 楽譜, 時間)"""
     from yue2.pipeline import SymbolicPlan
     from yue2.protocol import token_prefixes
@@ -661,7 +842,15 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         times["melody_shift"] = melody_shift
     times["score"] = time.time() - t
     t = time.time()
-    if keep_tokens:
+    if stepwise and stepwise.get("targets"):
+        # 歌い出しの指定がある区切りごとに、歌い出しの少し先まで作ったらその場で音にして確かめ、合っていれば続きを作る。
+        # 外れていれば、その歌い出しの手前から乱数を変えて作り直す（同じ歌い出しの作り直しに STEP_BUDGET_USD ドル使ったら失敗）。
+        # 2026-11-28: ユーザーの了承「1 の方向で進めて」。最後まで作ってから確かめて捨てていたのを、外れた所だけ作り直す形にした
+        sem, st_log = _stepwise_semantic(p, req, plan, lyrics, stepwise["targets"], stepwise["bpm"], keep_tokens)
+        times["stepwise"] = st_log
+        if sem is None:
+            raise StepwiseFailed(st_log)
+    elif keep_tokens:
         # 前の回の音の記号（semantic）を、外れた歌い出しの少し手前までそのまま使い、その先だけを作り直させる。
         # 2026-11-23: 曲全体を音にし直すと、YuE2 が曲全体を作り直すので、合っていた別の歌い出しが外れた（3 回以内にそろわなかった）
         import dataclasses
@@ -1191,6 +1380,39 @@ def check_entries(wav, meta, targets, bpm, fixed_shifts=None, hints=None):
     return all_ok, out, shifts
 
 
+def lyrics_upto(lyrics, abc, idx):
+    """区切り idx（歌詞がなければ、そのあとで最初に歌詞のある区切り）の 1 行目までの歌詞。途中まで作った音で歌い出しを確かめるため。
+    見出しは区切りの名前と何回目かで対応させる（lyric_sections と同じ）"""
+    import align
+    secs = abc_edit.sections(abc)
+    sung = lyric_sections(lyrics, abc)
+    j = next((i for i, *_ in secs if i >= idx and i in sung), None)
+    if j is None:
+        return None
+    want = (align.section_key(secs[j][1]), secs[j][2])
+    out, cnt = [], {}
+    for tag, lines in _blocks(lyrics):
+        k = align.section_key(tag.strip("[]"))
+        cnt[k] = cnt.get(k, 0) + 1
+        if (k, cnt[k]) == want:
+            out += [tag] + lines[:1]
+            return "\n".join(out)
+        out += [tag] + lines
+    return None
+
+
+def check_entry_partial(wav, meta, idx, want, bpm):
+    """途中まで作った音（区切り idx の歌い出しの少し先まで）で、その歌い出しだけを確かめる。(合ったか, 結果)
+    歌詞はその歌い出しの行までに縮めて時間を合わせる（音のない所に歌詞を当てはめないため）"""
+    lyr = lyrics_upto(meta["lyrics"], meta["abc"], idx)
+    if lyr is None:
+        return True, []
+    m2 = {k: v for k, v in meta.items() if k not in ("lyric_timing", "lyric_match_rate", "lyric_timing_method")}
+    m2["lyrics"] = lyr
+    ok, rs, _ = check_entries(wav, m2, {idx: want}, bpm)
+    return ok, rs
+
+
 def beat_shift_q(r):
     """歌い始めの確認の結果 r から、拍を指定どおりにするために楽譜の歌い出しをずらす量（四分音符単位、+ は後ろへ）。
     YuE2 は楽譜より早く（または遅く）歌い出すことが多いので、実際の声の出始めと指定の拍の位置の差だけ、楽譜をずらして音にし直す"""
@@ -1616,9 +1838,26 @@ def edit(job):
             # メロディを作り直すときは、参考曲の高さ（修正の指示で上げ下げ・合わせない指定があればそれ）に合う楽譜だけを音にする
             audio, abc2, times = render(style, lyrics, seed, abc=None if new_melody else abc,
                                         head=header(key, scale, bpm) if new_melody else None, cfg=cfg,
-                                        range_target=rng if new_melody else None, keep_tokens=keep_next)
+                                        range_target=rng if new_melody else None, keep_tokens=keep_next,
+                                        stepwise={"targets": targets, "bpm": bpm} if targets else None)
             last_tokens, tok_rate = times.pop("_sem_tokens", None), times.pop("_tok_rate", None)
             keep_next = None
+        except StepwiseFailed as e:
+            # 途中で確かめながら作り、ある歌い出しの作り直しに STEP_BUDGET_USD ドル使っても外れた。曲は最後まで作らずに止めて、理由を返す（渡さない）
+            st_log = e.args[0] if e.args else []
+            bad = [x for x in st_log if x.get("回") and not x.get("合った")]   # 確かめた回のうち外れたもの（料金の記録は除く）
+            last = bad[-1] if bad else {}
+            secs_ = {s[0]: s for s in abc_edit.sections(abc if abc else song["abc"])}
+            nm_ = secs_.get(last.get("区切り"))
+            want_ = targets.get(last.get("区切り"), {})
+            result.update(ok=False, stepwise=st_log,
+                          reason=(f"{(NAME_JA.get(nm_[1], nm_[1]) + '（' + str(nm_[2]) + '回目）') if nm_ else '区切り'}の歌い出しを {sum(1 for x in st_log if x.get('区切り') == last.get('区切り') and x.get('回'))} 回（{next((x.get('使った料金') for x in st_log[::-1] if x.get('使った料金') is not None), 0):.2f} ドル分）作り直しましたが、"
+                                  f"指定どおりにならなかったので、曲は最後まで作らずに止めました（渡しません）。最後の回: "
+                                  f"「{last.get('言葉') or '-'}」高さ {last.get('高さ') or '-'}"
+                                  + (f"（指定 {librosa_note(want_['pitch'])}）" if want_.get("pitch") is not None else "")
+                                  + (f"・{last.get('拍') or '-'}（指定 {'表拍' if want_.get('beat') == 'on' else '裏拍'}）" if want_.get("beat") else "")))
+            log(result["reason"])
+            break
         except RangeMismatch as e:
             log(f"修正 {attempt}回目: {e}")
             seed = random.randrange(2 ** 31)
