@@ -18,3 +18,4 @@ __pycache__/
 *.wav
 *.flac
 .venv-macyue2/
+app/_flow_profile/
