@@ -500,7 +500,7 @@ function updateHints() {
   const eng = $("engine").value === "flow" ? "flow" : "yue2";
   document.querySelectorAll(".eng-btn").forEach(b => { b.classList.toggle("active", b.dataset.engine === eng); b.setAttribute("aria-checked", b.dataset.engine === eng); });
   $("engineHint").textContent = eng === "flow"
-    ? "Google Flow Music（無料の回数の中で作ります）。アプリが専用の Chrome を開いて Flow Music を操作します。最初の 1 回だけ、その Chrome で Google にログインしてください。楽譜は渡せないので、キーと BPM は指示の文に書いて作らせ、できた曲を判定して外れていれば作り直します。1 曲は 3 分ほどまでです。"
+    ? "Google Flow Music（無料の回数の中で作ります）。アプリが専用の Chrome を開いて Flow Music を操作します。最初の 1 回だけ、その Chrome で Google にログインしてください。楽譜は渡せないので、キーと BPM は指示の文に書いて作らせます。できた曲の長調・短調が指定と同じなら、アプリが曲の高さと速さを変えてキーと BPM を合わせます（大きくずらすと声が不自然になることがあります）。長調・短調が違えば作り直します。1 曲は 3 分ほどまでです。"
     : "YuE2（Modal の GPU で作ります。料金がかかります）。キーと BPM は楽譜で固定して作らせます。";
   if (eng === "flow") return finishHints();
   // Modal の料金の見積もり（Modal を使わなくなったら、この 3 行と「modal_cost」の行を消す）。案数を続けて変えたときは、最後の分だけ出す
@@ -1036,6 +1036,7 @@ function sectionHtml(r, x, i, latest) {
     ${isEdit(r) ? `<div class="run-cond keep-lines">修正の指示:${String(f.edit_request || "").includes("\n") ? "\n" : " "}${esc(jaTags(f.edit_request))}</div>
       ${meta.spliced === true || meta.spliced === false ? `<div class="run-cond">作り直し方: ${meta.spliced ? "変えた部分だけを元の曲に差し替え" : "曲全体を作り直し"}</div>` : ""}` : ""}
     <div class="run-cond">判定: ${esc(judged(x) || "—")}</div>
+    ${meta.fitted ? `<div class="run-cond">アプリで合わせた: 高さ ${meta.fitted.semitones > 0 ? "+" : ""}${meta.fitted.semitones} 半音・速さ ${meta.fitted.tempo} 倍（Flow Music が作った曲は ${esc(String(meta.fitted.before.key || ""))} / BPM ${esc(String(meta.fitted.before.bpm || ""))}）</div>` : ""}
     </div></div>
     <button type="button" class="cond-more" hidden>すべて表示</button>
     <div class="panel mt"><div class="song-ctrl" id="ctrl-${i}" style="margin-top:0"></div></div>

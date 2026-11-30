@@ -79,6 +79,7 @@ async def _wait_new(pg, before, want, timeout=900, log=print):
     """曲が before 個から want 個以上に増えて、全部作り終わるまで待つ"""
     t0 = time.time()
     last = None
+    _wait_new._last_note = None
     while time.time() - t0 < timeout:
         await pg.wait_for_timeout(3000)
         c = await _cards(pg)
@@ -86,6 +87,10 @@ async def _wait_new(pg, before, want, timeout=900, log=print):
         if s != last:
             log(f"Flow Music の曲: {s[0]} 個（作り終わり {s[1]} 個）")
             last = s
+        if len(c) == before and not getattr(_wait_new, "_last_note", None) and time.time() - t0 > 90:
+            # Generate を押しても 90 秒たって曲も知らせも出ない（11/30: 2 回あった。無料の回数が残っていないのかは、画面に出ないので分からない）
+            raise FlowError("Flow Music が作り始めませんでした（Generate を押しても 90 秒たって何も出ませんでした）。"
+                            "無料の回数が残っていない可能性があります（Flow Music の画面に残りの数が出ないため、確かめられません）")
         if len(c) >= want and all(x["done"] for x in c[before:]):
             await pg.wait_for_timeout(3000)
             return len(c)
