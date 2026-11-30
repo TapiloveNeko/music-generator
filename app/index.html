@@ -592,7 +592,23 @@ async function poll() {
   clockOffset = s.now - Date.now() / 1000;  // サーバーとブラウザの時計のずれ
   renderProgress();
   // 最初に状態を受け取ったとき（ページを開いた直後）は、会話の「作り直しに失敗しました」に理由を出すため、会話を描き直す
-  if (!poll.once) { poll.once = true; if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x); }
+  if (!poll.once) {
+    poll.once = true;
+    // 作り直しの途中で画面を閉じ、終わってから開いたとき: 失敗の知らせを、まだ会話の記録に書いていなければ書く
+    // （2026-11-29: 書いていなかったので、そのあと会話を続けると「作り直しに失敗しました」が会話から消えた）
+    if (!s.running && s.kind === "edit" && s.phase === "失敗") {
+      let k = ""; try { k = localStorage.getItem("musicgen_edit_from") || ""; } catch (e) {}
+      if (k) {
+        if (!runs.length) await loadRuns();
+        for (const rr of runs) for (const y of rr.songs) if (keyOf(rr, y) === k) {
+          const mk = [...(y.chat || [])].reverse().find(c => c.started);
+          if (mk) { mk.started = false; mk.failed = true; mk.text = "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + s.detail : ""); await dbPutRun(rr); }
+        }
+        try { localStorage.removeItem("musicgen_edit_from"); } catch (e) {}
+      }
+    }
+    if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x);
+  }
   $("go").disabled = !!s.running;
   if (lastRunning && !s.running && s.cancelled) {
     // キャンセルしたときは、お知らせも画面の切り替えもしない（押した時点で入力画面に戻っている）
@@ -702,6 +718,22 @@ async function loadRuns() {
       if (r.songs.length) await dbPutRun(r); else await dbDeleteRun(r.id);
     }
     runs = runs.filter(r => r.songs.length);
+    // 修正の提案の「修正の内容」から、前の作り直しで起きたこと（指定ではない行）を消す。
+    // 2026-11-29: 修正の会話の Claude が「直近の作り直し（…）では…」「前回の作り直し（…）で測った…」を指定の欄に書いていた（今は書かせない）
+    const EVENT_LINE = /^・?(直近|前回)の作り直し[（(]/;
+    for (const r of runs) {
+      let changed = false;
+      for (const x of r.songs) for (const c of x.chat || []) for (const d of c.details || []) {
+        const kept = []; let carry = "";
+        for (const it of d.items || []) {
+          if (EVENT_LINE.test((it.text || "").trim())) { carry = carry || it.section || ""; changed = true; continue; }
+          if (carry && !it.section) it.section = carry;   // 消した行に付いていた区切りの名前は、次の行に移す
+          carry = ""; kept.push(it);
+        }
+        d.items = kept;
+      }
+      if (changed) await dbPutRun(r);
+    }
   }
   catch (e) { runs = []; $("storeWarn").hidden = false; $("storeWarn").textContent = "このブラウザでは曲を保存できません（プライベートブラウズなど）。"; }
 }
@@ -1334,7 +1366,6 @@ function renderChat(r, x) {
     const canRun = m.role === "assistant" && m.ready && m.ops && m.ops.length && i === log.length - 1;
     // 作り直せる返事（ボタンが出る返事）だけ、会話の返事のすぐ下に決まった一文を付ける（Claude には締めの文を書かせない）
     if (canRun) { const q = document.createElement("div"); q.className = "msg-ask"; q.textContent = "以下の内容で作り直しますか？"; d.appendChild(q); }
-    if (canRun && m.modal_cost) { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.textContent = m.modal_cost; d.appendChild(c); }   // Modal の料金の見積もり
     if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(markNew(details, chainBefore(r, x).concat(log.slice(0, i)))));
     if (m.role === "assistant" && m.changed && m.changed.length) {
       // アプリの Claude がソースコードを直したとき: 変えたファイルと中身、取り消すボタン
@@ -1354,6 +1385,10 @@ function renderChat(r, x) {
       b.disabled = !!status.running;
       b.onclick = () => requestEdit(r, x, m);
       d.appendChild(document.createElement("br"));
+      // Modal の料金の見積もり（ボタンのすぐ上に出す。Modal を使わなくなったら、この行を消す）
+      { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.style.margin = ".4rem 0 .8rem"; c.textContent = m.modal_cost || ""; d.appendChild(c);
+        fetch("/modal_cost_edit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ops: m.ops, abc: (x.meta || {}).abc || ""})})
+          .then(r_ => r_.json()).then(j_ => { if (j_.text) { m.modal_cost = j_.text; c.textContent = j_.text; } }).catch(() => {}); }
       d.appendChild(b);
     }
     box.appendChild(d);

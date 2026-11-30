@@ -698,6 +698,17 @@ def modal_cost_estimate(mode: str = "generate", n_songs: int = 1):
     return modal_cost.estimate("generate" if mode != "edit" else "edit", n_songs=max(1, min(10, n_songs)))
 
 
+class ModalCostEditForm(BaseModel):
+    ops: list = []
+    abc: str = ""
+
+
+@api.post("/modal_cost_edit")
+def modal_cost_edit(body: ModalCostEditForm):
+    """Modal の料金の見積もり（見積もりの付いていない、前からある修正の提案に、画面を開いたときに付ける）"""
+    return modal_cost.estimate("edit", body.ops, body.abc or None)
+
+
 @api.get("/capabilities")
 def capabilities():
     """できること・できないことの一覧（画面の「できること」。修正の会話の Claude も同じファイルを読む）"""

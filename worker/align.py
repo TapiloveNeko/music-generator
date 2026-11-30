@@ -235,9 +235,10 @@ def stable_align(v16k, lyrics):
     2026-11-14: 楽譜をもとにした方法では、行の中の言葉の位置が歌と合わなかった（YuE2 は楽譜の音符どおりに言葉を歌っていない）。
     [(言葉, 開始秒, 終了秒)] を返す（言葉をつなげると、歌詞から空白・見出しを除いたものと同じ並び）"""
     import soundfile as sf
-    sf.write("/tmp/st_voc.wav", v16k, 16000)
+    tmp_ = f"/tmp/st_voc_{os.getpid()}.wav"   # 同時に動く処理どうしで同じファイルを書き合わないように
+    sf.write(tmp_, v16k, 16000)
     text = "\n".join(l.strip() for l in lyrics.splitlines() if l.strip() and not TAG.match(l))
-    res = _whisper().align("/tmp/st_voc.wav", text, language="ja")
+    res = _whisper().align(tmp_, text, language="ja")
     # 言葉（stable-ts の単位。「一枚」のように複数の文字のこともある）ごとに (文字列, 始まり, 終わり)
     return [(re.sub(r"\s", "", w.word), float(w.start), float(w.end)) for w in res.all_words() if w.word.strip()]
 

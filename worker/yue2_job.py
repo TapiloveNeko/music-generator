@@ -361,8 +361,6 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
     secs = abc_edit.sections(abc)
     names = {s[0]: s[1] for s in secs}
     cur = {i: _median([q for _, q in v]) for i, v in abc_edit._vocal_by_section(abc).items()}
-    orig_lines = abc.split("\n")
-    orig_blocks = {i: orig_lines[slice(*_block(orig_lines, i))] for i in want}
     done, report = set(), []
     for idx in want:
         if idx in done:
@@ -587,15 +585,8 @@ def rewrite_sections(style, lyrics, abc, op, cfg, rng, times):
         # ユーザーの指示「勝手にアプリで直すな」で、書き換えずに、合わない楽譜は使わない（上の候補の判定で外す）ようにした
         done.add(idx)
         report.append({"区切り番号": idx, "区切り": name, "高さ": why, "書かせた回数": n})
-        # 元の楽譜で同じメロディーだった区切り（1 番と 2 番の A メロなど）が一緒に選ばれていれば、同じ新しいメロディーにそろえる
-        for j in want:
-            if j not in done and names[j] == name and orig_blocks[j][1:] == orig_blocks[idx][1:]:
-                ls = abc.split("\n")
-                ja, jb = _block(ls, j)
-                abc = abc_edit.fix_broken_ties("\n".join(ls[:ja] + blk + ls[jb:]))
-                abc_tools.parse(abc)
-                done.add(j)
-                report.append({"区切り番号": j, "区切り": name, "高さ": why, "書かせた回数": 0, "そろえた元": idx})
+        # （前は、元の楽譜で同じメロディーだった区切り（1 番と 2 番の A メロなど）を、アプリが同じ新しいメロディーにそろえていた。
+        #   2026-11-29 ユーザー「同じにするか否かは YuE2 に委ねて」。区切りごとに YuE2 に書かせ、前の区切りを見て似せるかは YuE2 が決める）
     times.setdefault("rewrite", []).extend(report)   # 書き直しの操作が 2 つ以上あっても、全部の記録を残す
     return abc
 
@@ -617,9 +608,6 @@ TOK_RATE = 25            # YuE2 の音の記号は 1 秒に 25 個（48000 Hz ÷
 STEP_BUDGET_USD = 0.30   # 途中で確かめるとき、同じ歌い出しの作り直しに使ってよい GPU の料金（ドル）。超えたら失敗にする
                          # （2026-11-28 ユーザー「回数ではなく、0.3 ドル使っても同じ箇所で修正を繰り返していたら失敗判定に」）
 STEP_MAX_TRIES = 40      # 料金が測れないときの安全のための上限（ふつうは料金の上限が先に来る）
-STEP_RESCORE_AFTER = 1   # 同じ楽譜のまま拍がこの回数外れたら、歌い出しのすぐ前の区切り（1 番 A メロならイントロ）の楽譜を書き直させる
-                         # （ユーザー「拍はイントロで決まるなら、1 回外れたらそのイントロで何回やっても外れる」）
-                         # （2026-11-29 ユーザー「拍で引っかかるならイントロ変えて」。同じイントロだと、作り直しても 33 回中 28 回が裏拍だった）
 # GPU の 1 秒あたりの料金（ドル。Modal の料金表 2026-11-28 に確かめた値）。名前に含まれる文字で選ぶ
 GPU_USD_PER_SEC = [("H100", 0.001097), ("A100", None), ("L40S", 0.000542), ("A10", 0.000306), ("L4", 0.000222), ("T4", 0.000164)]
 
@@ -723,13 +711,12 @@ def _gen_more(p, req, plan, kept, n_more, seed):
     return [int(x) - CODEC_OFFSET for x in ids], not trunc
 
 
-def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, rescore=None, spent_by=None, st_log=None):
+def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, spent_by=None, st_log=None):
     """歌い出しを 1 か所ずつ確かめながら、音の記号を曲の終わりまで作る。(SemanticResult か None, 記録)
-    rescore(歌い出しの区切りの番号, 今の楽譜) → (新しい req, 新しい plan) か None: 拍が STEP_RESCORE_AFTER 回続けて外れたときに呼び、
-    歌い出しのすぐ前の区切りの楽譜を書き直させる。書き直したら、新しい楽譜で曲の頭から作り直す（料金は歌い出しごとに足し続ける）"""
+    同じ歌い出しの作り直しに STEP_BUDGET_USD ドル使っても合わなければ止める"""
     from yue2.pipeline import SemanticResult
     abc = plan.abc
-    spent_by = {} if spent_by is None else spent_by   # 歌い出しごとに使った料金（楽譜を書き直して頭から作り直しても足し続ける）
+    spent_by = {} if spent_by is None else spent_by   # 歌い出しごとに使った料金
     secs = abc_edit.sections(abc)
     sung = lyric_sections(lyrics, abc)
     order = []
@@ -748,7 +735,6 @@ def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, res
         base = list(kept)   # この歌い出しを作り直すときに戻る所
         ok_ = False
         t_start, usd_rate, t_ = time.time(), gpu_usd_per_sec(), 0
-        beat_miss = 0   # 同じ楽譜のまま、拍が続けて外れた回数
         while t_ < STEP_MAX_TRIES:
             spent = spent_by.get(idx, 0.0) + (time.time() - t_start) * usd_rate   # この歌い出しの作り直しに使った GPU の料金（ドル）
             if t_ > 0 and spent >= STEP_BUDGET_USD:
@@ -764,7 +750,7 @@ def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, res
                 continue
             wav = f"{OUT}/_step.wav"
             meta = {"lyrics": lyrics, "abc": abc}
-            st_ = {"toks": toks, "ended": ended}
+            st_ = {"toks": toks, "ended": ended, "n": 0}
 
             def upto(end_sec):
                 # end_sec 秒まで音の記号を作り足して音にする（作り足した記号は、この回の続きとしてそのまま使う）
@@ -775,31 +761,20 @@ def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, res
                 # 確かめに使う音は end_sec 秒まで（短く切り直すときは、作った記号は残したまま、音だけ短くする）
                 n_ = min(len(st_["toks"]), int(end_sec * TOK_RATE))
                 sf.write(wav, _partial_audio(p, plan, st_["toks"][:n_]), SR)
+                # 確かめに使った音を残す（あとで聴いて、測り方が正しいか確かめるため。2026-11-29: 残していなかったので確かめられなかった）
+                st_["n"] += 1
+                subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", wav, "-b:a", "192k",
+                                f"{OUT}/edit_try_step_s{idx}_{sum(1 for x in st_log if x.get('回')) + 1:02d}_{st_['n']}.mp3"], check=False)
                 return wav, n_ / TOK_RATE, st_["ended"] and n_ >= len(st_["toks"])
             ok_, r0, n_chk = stable_entry_check(upto, n_cut / TOK_RATE, meta, idx, want, bpm)
             toks = st_["toks"]
+            # （2026-11-29 に 1 回だけ、途中までの音と最後まで作った音の判定を比べた。原因の特定が済んだので外した）
             st_log.append({"区切り": idx, "回": t_, "合った": ok_, "確かめた回数": n_chk, "言葉": r0.get("言葉"), "秒": r0.get("秒"), "高さ": r0.get("高さ"),
                            "拍": r0.get("拍"), "かかった秒": round(time.time() - t0)})
             log(f"途中の確かめ（区切り {idx}・{t_} 回目）:", json.dumps(st_log[-1], ensure_ascii=False))
             if ok_:
                 kept = toks
                 break
-            # 拍が外れ続けたら（同じ楽譜だと YuE2 はほぼ同じ所で歌い出す）、歌い出しのすぐ前の区切りの楽譜を書き直させて、頭から作り直す
-            want_beat = {"on": "表拍", "off": "裏拍"}.get(want.get("beat"))
-            beat_miss = beat_miss + 1 if (want_beat and r0.get("拍") != want_beat) else 0
-            if rescore and beat_miss >= STEP_RESCORE_AFTER:
-                t_r = time.time()
-                got = rescore(idx, abc)
-                spent_by[idx] = spent_by.get(idx, 0.0) + (time.time() - t_start) * usd_rate   # 書き直しにかかった分も含める
-                if got:
-                    st_log.append({"区切り": idx, "結果": "拍が外れたので、歌い出しの前の区切りの楽譜を書き直した",
-                                   "かかった秒": round(time.time() - t_r)})
-                    log(f"区切り {idx}: 拍が外れたので、歌い出しの前の区切りの楽譜を書き直して、頭から作り直します")
-                    req2, plan2 = got
-                    return _stepwise_semantic(p, req2, plan2, lyrics, targets, bpm, None, rescore, spent_by, st_log)
-                rescore = None   # 書き直せない（指示にない区切り・条件に合う楽譜が出ない）ときは、今の楽譜のまま作り直しを続ける
-                t_start = time.time()   # 足した分を数え直さないように
-                beat_miss = 0
             # 外れたら、外れた歌い出しの 1.5 秒手前まではそのまま使い、その先から作り直す（2 回続けて外れたら、前の歌い出しの所まで戻る）
             # 回ごとに交互に: 外れた歌い出しの 1.5 秒手前から作り直す回と、前の歌い出しの所まで戻って作り直す回
             on_ = r0.get("_onset") or r0.get("_t0")
@@ -849,12 +824,10 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         # 歌い出しの指定がある区切りごとに、歌い出しの少し先まで作ったらその場で音にして確かめ、合っていれば続きを作る。
         # 外れていれば、その歌い出しの手前から乱数を変えて作り直す（同じ歌い出しの作り直しに STEP_BUDGET_USD ドル使ったら失敗）。
         # 2026-11-28: ユーザーの了承「1 の方向で進めて」。最後まで作ってから確かめて捨てていたのを、外れた所だけ作り直す形にした
-        sem, st_log = _stepwise_semantic(p, req, plan, lyrics, stepwise["targets"], stepwise["bpm"], keep_tokens,
-                                         rescore=stepwise.get("rescore"))
+        sem, st_log = _stepwise_semantic(p, req, plan, lyrics, stepwise["targets"], stepwise["bpm"], keep_tokens)
         times["stepwise"] = st_log
         if sem is None:
             raise StepwiseFailed(st_log)
-        abc = sem.plan.abc   # 歌い出しの前の区切りを書き直したときは、新しい楽譜
     elif keep_tokens:
         # 前の回の音の記号（semantic）を、外れた歌い出しの少し手前までそのまま使い、その先だけを作り直させる。
         # 2026-11-23: 曲全体を音にし直すと、YuE2 が曲全体を作り直すので、合っていた別の歌い出しが外れた（3 回以内にそろわなかった）
@@ -990,18 +963,69 @@ def section_shifts(v16, abc):
     return {i: by_start.get(round(a, 3), g) for i, name, occ, a, b, lo, hi in abc_edit.sections(abc)}
 
 
+ORN_MAX = 0.2   # 歌い出しの最初の音がこの秒数以下で、次の音と 2.5 半音以内なら、しゃくり・飾りとみなして次の音を歌い出しの高さにする
+SIL_MIN = 1.5   # この秒数より長く歌声が止まったあとの出始めだけを、歌い出しの候補にする
+
+
+def silence_onset(v16, score_t, t_align, before=10.0, after=4.0):
+    """歌声が長く（SIL_MIN 秒より長く）止まったあとに、最初に声が出た所（秒）。なければ None。
+    楽譜の上で区切りが始まる位置 score_t と、歌詞の時間合わせの時刻 t_align の、前 before 秒〜後 after 秒の中で探し、
+    止まっていた時間が一番長い所を選ぶ（同じなら楽譜の位置に近い所）。
+    声の大きさの物差しは、この探す範囲の中だけで決める（途中までの音でも、曲全体でも同じ答えになるように）"""
+    import librosa
+    lo = max(0.0, min(score_t, t_align) - before)
+    hi = min(len(v16) / 16000, max(score_t, t_align) + after)
+    seg = v16[int(lo * 16000):int(hi * 16000)]
+    if len(seg) < 16000:
+        return None
+    rms = librosa.feature.rms(y=seg, frame_length=640, hop_length=160)[0]
+    # 物差しは楽譜の位置の前後だけで決める（歌詞の時間合わせの時刻は音の長さで変わるので、物差しに入れない）
+    a_, b_ = int((max(0.0, score_t - before) - lo) / 0.01), int((min(hi, score_t + after) - lo) / 0.01)
+    ref = rms[max(0, a_):max(a_ + 100, b_)] if b_ > a_ else rms
+    top = np.percentile(ref if len(ref) else rms, 95) + 1e-9
+    quiet, best = 0, None
+    for k in range(len(rms)):
+        if rms[k] < 0.12 * top:
+            quiet += 1
+            continue
+        if quiet * 0.01 >= SIL_MIN and rms[k:k + 5].min() >= 0.3 * top:
+            t = lo + k * 0.01
+            # 声が立ち上がる途中も出始めに含める（立ち上がりの始まりまで戻る）
+            k2 = k
+            while k2 > 0 and rms[k2 - 1] >= 0.12 * top and rms[k2 - 1] < rms[k2]:
+                k2 -= 1
+            t = lo + k2 * 0.01
+            # そのあと 2 秒のうち 7 割以上で声が出ていること（歌の行の始まり）。
+            # 2026-11-29: 間奏の中の 0.6 秒だけの声（105.33 秒）を、本物の 2 番 A メロ（108.19 秒）の代わりに拾った
+            if (rms[k2:k2 + 200] >= 0.12 * top).mean() < 0.7 or k2 + 200 > len(rms):
+                if rms[k] >= 0.3 * top:
+                    quiet = 0
+                continue
+            key = (round(quiet * 0.01, 1), -abs(t - score_t))
+            if best is None or key > best[0]:
+                best = (key, t)
+        if rms[k] >= 0.3 * top:
+            quiet = 0
+    return best[1] if best else None
+
+
 def sung_regions(v16, t_hint, center, span=0.6):
     """歌詞の時刻 t_hint のあとで実際に声が出始めた所から span 秒の間を、高さごとに区切る: [(始まり, 終わり, 高さ MIDI), ...]。
     2026-11-21: 歌い始めの言葉（「ゴング」）の 0.5 秒の中に、ソ#・ド・レ# の 3 つの高さがあった。まとめて 1 つの高さとみなすと、
     測るのも直すのも間違えた。高さが 0.7 半音より大きく変わったら区切り、0.05 秒より短い所は数えない"""
     import librosa
-    a = max(0.0, t_hint - 0.1)
+    # 2026-11-29: 高さを測る窓を t_hint の 0.1 秒前から始めていたため、t_hint が 0.1 秒動くだけで窓の端の測り方が変わり、
+    # 同じ曲で D3（16.16 秒の 0.07 秒の音）と G♯3 と答えが変わった。窓は 0.5 秒前から取り（端の影響を避ける）、
+    # 区切るのはこれまでどおり 0.1 秒前からにする
+    a = max(0.0, t_hint - 0.5)
+    lead = int(round((max(0.0, t_hint - 0.1) - a) / 0.01))
     seg = v16[int(a * 16000):int((t_hint + 0.9 + span) * 16000)]
     if len(seg) < 1600:
         return []
     f0, vf, _ = librosa.pyin(seg, fmin=librosa.midi_to_hz(center - 14), fmax=librosa.midi_to_hz(center + 14), sr=16000,
                              frame_length=2048, hop_length=160)
     mid = librosa.hz_to_midi(f0)
+    mid[:lead] = np.nan
     # 小さすぎる声は数えない（その言葉の一番大きい所の 3 割未満）。2026-11-21: 始まりを後ろへ動かしたあと、
     # 歌声を取り出したときに残った元の声のわずかな残りを、声の出始めと取り違えた
     rms = librosa.feature.rms(y=seg, frame_length=2048, hop_length=160, center=True)[0][:len(mid)]
@@ -1314,6 +1338,21 @@ def check_entries(wav, meta, targets, bpm, fixed_shifts=None, hints=None):
             pass
         except Exception as e_:   # noqa: BLE001
             log("歌い始めの位置を確かめられませんでした:", str(e_)[:200])
+        # 2026-11-29: 歌詞の時間合わせ（Whisper）は、音の長さや渡す歌詞が変わると言葉の位置が変わり、同じ曲で 23.58 秒と 26.22 秒のように
+        # 答えがぶれた。イントロ・間奏のあとの区切りは、歌声が長く止まったあとに最初に声が出た所が歌い出しなので、それを使う
+        # （歌詞の時間合わせは、長く止まった所が見つからないときだけ使う）
+        sil_ = silence_onset(v, secs[j][3], t0)
+        if sil_ is not None:
+            if abs(sil_ - t0) > 0.3:
+                log(f"歌い始めを、歌詞の時間合わせ {t0:.2f} 秒ではなく、歌声が長く止まったあとに声が出た {sil_:.2f} 秒にします")
+            t0 = sil_ - 0.05
+        else:
+            # 長く止まった所がない（前の区切りから歌が続いている）ときは、歌詞の時間合わせの時刻のあとで最初に高さが測れた所にそろえる。
+            # 2026-11-29: 歌詞の時間合わせが 98.65 / 98.74 / 99.13 秒と音の長さで変わったが、そのあとで最初に高さが測れた所は
+            # どれも 99.12 秒だった
+            rg_ = sung_regions(v, t0, want.get("pitch") or 52)
+            if rg_:
+                t0 = rg_[0][0] - 0.05
         if hints and j in hints:
             # 直したあとの測り直しでは、動かしたあとの位置から言葉を探す（前へ動かした言葉を見落とさないように）
             t0 = min(t0, float(hints[j]))
@@ -1336,7 +1375,11 @@ def check_entries(wav, meta, targets, bpm, fixed_shifts=None, hints=None):
         ok = True
         regs_ = sung_regions(v, t0, want.get("pitch") or 52)   # 歌い始めの言葉を、高さごとに区切ったもの
         sn_ = regs_[0] if regs_ else None   # 最初の高さの所（歌い始めの音）
-        if len(regs_) > 1 and regs_[0][1] - regs_[0][0] < 0.12 and abs(regs_[0][2] - regs_[1][2]) <= 2.5:
+        # 2026-11-29: 長さを小数のまま 0.12 と比べていたため、ちょうど 0.12 秒の音が計算の誤差で 0.1199… にも 0.1200… にもなり、
+        # 同じ曲で C♯3 と D♯3 に答えが分かれた。0.01 秒単位に丸めて、0.12 秒以下を飾りとする
+        # 2026-11-29: 11/23 の曲の「産」は、レ♯の 1.4 半音下から 0.15 秒かけてレ♯へしゃくり上げていた。ユーザーが聞いて「レ♯に聞こえる」。
+        # 飾りとみなす長さを 0.12 秒から 0.2 秒に延ばす（次の音との差 2.5 半音以内はそのまま。「う」レ♯→「ぶ」ソ♯の 5 半音は飾りにしない）
+        if len(regs_) > 1 and round(regs_[0][1] - regs_[0][0], 2) <= ORN_MAX and abs(regs_[0][2] - regs_[1][2]) <= 2.5:
             # 2026-11-23: 「最」を 0.13 秒だけ 1 音上から入ってすぐ G#3 に落ち着く飾りで歌ったのに、その飾りを歌い出しの音とみなして不合格にしていた。
             # 短い飾りは、次の高さの所を歌い出しの音とする（声の出始めの時刻は飾りの始まりのまま）
             # （2026-11-26: 言葉の頭で一番長く伸ばす高さにする案は、17 回目の「産（うぶ）」の「う」= レ# を、「ぶ」= ソ# と誤ったので取りやめた）
@@ -1360,7 +1403,10 @@ def check_entries(wav, meta, targets, bpm, fixed_shifts=None, hints=None):
         r["_shb"] = beat_sh if beat_sh is not None else sh   # 拍の判定に使うずれ（曲の音から拍の頭が分からないときだけ使う）
         try:
             b0, clear = local_beat(wav, r.get("_onset") or (sn_[0] if sn_ else t0), bpm)
-            if clear >= 1.1:   # 拍の頭がはっきり分かるときは、曲の音の拍で判定する
+            # 2026-11-29: 拍の頭がはっきりしないとき（1.1 未満）は楽譜とのずれで判定していたが、そのずれは測るたびに -8.65 秒・-16.96 秒の
+            # ように大きく変わり、同じ曲で表拍・裏拍の答えが入れ替わった。曲の音から測った拍の頭は、測る範囲を 2〜8 秒に変えても同じ位置に
+            # なったので、いつも曲の音の拍で判定する
+            if clear > 0:
                 r["_shb"] = b0 - round((b0 - r["_shb"]) / beat) * beat   # 拍の頭の時刻を、物差しの「ずれ」の形に直す（拍の整数倍は同じ）
                 r["拍の頭のはっきり具合"] = round(clear, 2)
         except Exception as e_:   # noqa: BLE001
@@ -1813,32 +1859,6 @@ def edit(job):
             ch = None
         return a, ch
 
-    def rescore_before(entry_idx, cur_abc):
-        """曲で最初に歌う所（1 番 A メロなど）の歌い出しの拍が外れたときに、その前の歌のない区切り（イントロ）の楽譜を YuE2 に書き直させる。
-        (新しい req, 新しい plan) か None。2026-11-29 ユーザーの指示: 拍が外れたら、修正の指示になくてもイントロは変えてよい。
-        変えるのは最初の歌い出しのときだけ（B メロや 2 番 A メロの拍は、イントロでは決まらない）"""
-        secs_ = abc_edit.sections(cur_abc)
-        sung_ = lyric_sections(lyrics, cur_abc)
-        j0 = next((i for i, *_ in secs_ if i >= entry_idx and i in sung_), None)
-        if j0 is None or not sung_ or j0 != min(sung_):
-            return None   # 曲で最初に歌う所ではない
-        before = [i for i, *_ in secs_ if i < j0 and i not in sung_]
-        if not before:
-            log(f"区切り {j0} の前に、歌のない区切り（イントロ）がないので、書き直せません")
-            return None
-        op_ = next((o for o in ops if o.get("type") == "rewrite" and set(before) & set(int(i) for i in o.get("sections", []))), None)
-        one = {"type": "rewrite", "sections": before, "direction": (op_ or {}).get("direction") or "none", "pin": [], "beat": [], "speed": [], "starts": []}
-        cfg_ = (1.0 if song.get("cfg_scale") is None else float(song["cfg_scale"]))
-        try:
-            new_abc = rewrite_sections(style, lyrics, cur_abc, one, cfg_, rng, {})
-        except RangeMismatch as e:
-            log("イントロを書き直せませんでした:", str(e)[:200])
-            return None
-        intro_rewritten[0] = True
-        p_ = load_pipe()
-        req_ = p_._request(style, lyrics, cot="full", seed=seed, abc=new_abc, cfg_scale=cfg_)
-        return req_, p_.plan(request=req_)
-    intro_rewritten = [False]   # 拍のためにイントロを書き直したか（書き直したら、曲全体を新しいものに入れ替える）
 
     tries = int(job.get("max_tries", 3))
     if targets:
@@ -1870,7 +1890,7 @@ def edit(job):
             audio, abc2, times = render(style, lyrics, seed, abc=None if new_melody else abc,
                                         head=header(key, scale, bpm) if new_melody else None, cfg=cfg,
                                         range_target=rng if new_melody else None, keep_tokens=keep_next,
-                                        stepwise={"targets": targets, "bpm": bpm, "rescore": None if new_melody else rescore_before} if targets else None)
+                                        stepwise={"targets": targets, "bpm": bpm} if targets else None)
             last_tokens, tok_rate = times.pop("_sem_tokens", None), times.pop("_tok_rate", None)
             keep_next = None
         except StepwiseFailed as e:
@@ -1896,10 +1916,6 @@ def edit(job):
             continue
         result.pop("reason", None)
         times.update(rw_times)
-        if intro_rewritten[0] and changed is not None:
-            # 拍のためにイントロを書き直した。元の曲のイントロに、書き直した区切りだけを差し替えるとつながらないので、曲全体を入れ替える
-            log("歌い出しの拍のためにイントロを書き直したので、曲全体を新しく作ったものに入れ替えます")
-            changed = None
         times.pop("rewrite_bars_changed", None)
         name = f"edit_try{attempt}"
         meta = {"style": style, "lyrics": lyrics, "abc": abc2, "seed": seed, "key": key, "scale": scale, "bpm": bpm, "cfg_scale": cfg,

@@ -147,13 +147,7 @@ def estimate(mode, ops=None, abc=None, n_songs=1, sims=4000):
     costs.sort()
     mid, bad = costs[len(costs) // 2], costs[int(len(costs) * 0.9)]
     fail_p = fails / sims
-    text = f"Modal の料金の見積もり: 目安 {mid:.2f} ドル（運が悪いと {bad:.2f} ドル）"
-    if mode == "edit" and ent:
-        text += f"・歌い出しの指定 {len(ent)} か所" + (f"・0.3 ドルで止まって失敗する確率 {fail_p * 100:.0f}%" if fail_p >= 0.005 else "")
-    text += f"（これまでの記録 {m['n_records']} 回をもとに計算。" + ("記録が少ないうちは粗い目安です）" if m["n_records"] < 10 else "）")
-    last = last_comparison()
-    if last:
-        text += "\n" + last
+    text = f"Modal の料金: およそ {mid:.2f} ドル"   # 画面に出す文（2026-11-29 ユーザー「およそ◯ドルだけでいい」）
     return {"mid": round(mid, 3), "p90": round(bad, 3), "fail_prob": round(fail_p, 3), "entries": len(ent), "text": text}
 
 
@@ -183,15 +177,15 @@ def record_run(folder, job, client_log_text, ok):
         kinds = {}
         for kind, pos in entries(job.get("ops"), abc):
             kinds[round(pos, 2)] = kind
-        for f in sorted(glob.glob(os.path.join(LOGS, name + "_tries", "*.json"))):
+        # 作り直しの記録は、Modal の記録（ログ）の「途中の確かめ（…）: {…}」の行から数える。
+        # 2026-11-29: 回ごとの json から数えていたので、途中で止まって曲ができなかった回（json が残らない）が数えられていなかった
+        for m in re.findall(r"途中の確かめ（区切り \d+・\d+ 回目）: (\{.*\})", log):
             try:
-                st = (json.load(open(f)).get("times") or {}).get("stepwise") or []
+                a = json.loads(m)
             except ValueError:
                 continue
-            for a in st:
-                if a.get("回"):
-                    pos = float(starts.get(a.get("区切り"), 0.0))
-                    steps.append({"pos": pos, "kind": kinds.get(round(pos, 2), "both"), "ok": bool(a.get("合った")), "sec": a.get("かかった秒")})
+            pos = float(starts.get(a.get("区切り"), 0.0))
+            steps.append({"pos": pos, "kind": kinds.get(round(pos, 2), "both"), "ok": bool(a.get("合った")), "sec": a.get("かかった秒")})
         rec["steps"] = steps
     os.makedirs(LOGS, exist_ok=True)
     with open(RECORDS, "a", encoding="utf-8") as fp:
