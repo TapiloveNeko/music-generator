@@ -6,8 +6,7 @@ log.txt に経過を書き、最後に done を置く。アプリ（app/server.p
 - 作る: Flow Music の Compose に、曲調（キーと BPM を書き足したもの）と歌詞を入れて Generate を押す（1 回で 1 曲）。
   落とした曲を Essentia（キー・BPM）と声の割合で判定し、外れていれば同じ会話でもう一度作らせる（1 曲につき max_tries 回まで）。
 - 直す: その曲を作った Flow Music の会話（Ask Producer...）に、ユーザーの頼みを送る。作り直された曲を同じように判定する。
-- 長調・短調が合っていれば、キーと BPM はアプリが曲の高さと速さを変えて合わせる（2026-11-30 ユーザーの指示。YuE2 の曲は書き換えない決まりのまま）。
-  長調・短調が違うとき（または BPM が 2 倍・半分ほど違うとき）だけ作り直す。
+- アプリは Flow Music が作った音を書き換えない（音程・速さをずらさない）。外れていれば作り直すだけ。
 """
 import json
 import os
@@ -46,52 +45,6 @@ def judge(mp3, key, scale, bpm):
     if vr < 0.2:
         fails.append(f"歌声の割合が {vr * 100:.0f}%（20% 以上で合格。歌がほとんど入っていない）")
     return ok_key and ok_bpm and vr >= 0.2, {"key_judged": f"{k} {s}", "bpm_judged": b, "vocal": round(vr, 2), "judge_fail": fails}
-
-
-def fit(mp3, res, key, scale, bpm, log):
-    """Flow Music の曲を、指定のキー・BPM に合わせる（2026-11-30 ユーザーの指示: Flow Music はキー・BPM を守らないので、
-    長調・短調が合っていれば、出来た曲の高さと速さをアプリで変えて合わせる。長調・短調が違うときだけ作り直す。
-    ずらす幅が大きいと声が不自然になる・音域が変わるのは、ユーザーが了承済み）。
-    合わせたあと、Essentia でもう一度測って指定どおりか確かめる。
-    2026-11-30: C# major・BPM 120 の曲を 5 半音下げて 125 にすると、Essentia は Bb minor と判定した（高さだけなら Ab major）。
-    そのときは反対の向き（7 半音上げ）でも試し、Essentia が指定どおりと判定したほうを使う。
-    返り値: (合わせた曲の mp3, 変えた内容, 測り直した結果) / 合わせられないとき (None, 理由, None)"""
-    k, s = res["key_judged"].split()
-    if key and s != scale:
-        return None, f"長調・短調が違う（{k} {s}、指定 {key} {scale}）", None
-    shifts = [0]
-    if key:
-        d = (abc_edit.tonic(key) - abc_edit.tonic(k)) % 12
-        near = d - 12 if d > 6 else d   # 上げるか下げるか、近いほうを先に試す
-        shifts = [near] + ([near + 12 if near < 0 else near - 12] if near else [])
-    tempo = 1.0
-    if bpm and res["bpm_judged"]:
-        tempo = bpm / res["bpm_judged"]
-        if not 0.8 <= tempo <= 1.25:
-            # 2 倍・半分などは、測り違いの可能性が高い。無理に伸び縮みさせず作り直す
-            return None, f"BPM が {res['bpm_judged']} と大きく違う（指定 {bpm}）", None
-    base = mp3[:-4]
-    subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", mp3, base + "_in.wav"], check=True)
-    tried = []
-    try:
-        for semis in shifts:
-            subprocess.run(["rubberband", "-3", "-F", "-q", "-T", f"{tempo:.5f}", "-p", str(semis), base + "_in.wav", base + "_fit.wav"],
-                           check=True, capture_output=True)
-            k2, s2, _st, b2 = analyze(base + "_fit.wav")
-            tried.append(f"{semis:+d} 半音 → {k2} {s2} / BPM {b2}")
-            ok_key = key is None or (abc_edit.tonic(k2) == abc_edit.tonic(key) and s2 == scale)
-            ok_bpm = bpm is None or abs(b2 - bpm) <= 3
-            log(f"高さを {semis:+d} 半音・速さを {tempo:.3f} 倍に変えた → {k2} {s2} / BPM {b2}（{'指定どおり' if ok_key and ok_bpm else '指定と違う'}）")
-            if ok_key and ok_bpm:
-                out = base + "_fit.mp3"
-                subprocess.run(["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", base + "_fit.wav", "-b:a", "256k", out], check=True)
-                info = {"before": {"key": res["key_judged"], "bpm": res["bpm_judged"]}, "semitones": semis, "tempo": round(tempo, 4)}
-                return out, info, {"key_judged": f"{k2} {s2}", "bpm_judged": b2}
-        return None, "高さと速さを変えても、Essentia の判定が指定どおりにならなかった（" + "、".join(tried) + "）", None
-    finally:
-        for f in (base + "_in.wav", base + "_fit.wav"):
-            if os.path.exists(f):
-                os.remove(f)
 
 
 def length(mp3):
@@ -154,19 +107,9 @@ def run_generate(job, out, log):
             mp3 = paths[-1]
             sec = round(time.time() - t0)
             ok, res = judge(mp3, key, scale, bpm)
-            fitted = None
-            if not ok and res["vocal"] >= 0.2:
-                new, fitted, again = fit(mp3, res, key, scale, bpm, log)
-                if new:
-                    # 合わせた曲を測り直した結果（声の割合は、高さと速さを変えても変わらないので元の値のまま）
-                    ok, res = True, dict(res, **again, judge_fail=[])
-                    os.remove(mp3); mp3 = new
-                else:
-                    log(f"曲{i + 1}（{t}回目）は合わせられないので作り直します: {fitted}")
-                    res["judge_fail"].append(fitted); fitted = None
             meta = {"engine": "flow", "style": job.get("style", ""), "sound": sound, "lyrics": lyrics, "key": key, "scale": scale, "bpm": bpm,
                     "description": job.get("description", ""), "flow_session": session, "ok": ok, **res,
-                    "sec": sec, "length": length(mp3), "try": t, "fitted": fitted}
+                    "sec": sec, "length": length(mp3), "try": t}
             log(f"曲{i + 1}（{t}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {sec}秒")
             if ok or t == tries:
                 final = f"song{i + 1:02d}"
@@ -203,16 +146,8 @@ def run_edit(job, out, log):
         reply, paths = flow_browser.ask(session, msg, out, f"edit_try{t}", log=log)
         mp3 = paths[-1]
         ok, res = judge(mp3, key, scale, bpm)
-        fitted = None
-        if not ok and res["vocal"] >= 0.2:
-            new, fitted, again = fit(mp3, res, key, scale, bpm, log)
-            if new:
-                ok, res = True, dict(res, **again, judge_fail=[])
-                os.remove(mp3); mp3 = new
-            else:
-                res["judge_fail"].append(fitted); fitted = None
         log(f"直した曲（{t}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}%")
-        meta = dict(song, engine="flow", flow_session=session, ok=ok, **res, length=length(mp3), request=job["request"], flow_reply=reply[-800:], fitted=fitted)
+        meta = dict(song, engine="flow", flow_session=session, ok=ok, **res, length=length(mp3), request=job["request"], flow_reply=reply[-800:])
         if ok:
             os.replace(mp3, os.path.join(out, "edit_song.mp3"))
             json.dump(meta, open(os.path.join(out, "edit_song.json"), "w"), ensure_ascii=False, indent=1)
