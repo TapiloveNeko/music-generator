@@ -340,7 +340,7 @@ def run_job(job, folder, resume=False):
                     if job.get("reference") and not job.get("reference_summary"):
                         set_state(phase="参考曲を分析しています", detail="")
                         ana, job["reference_summary"] = analyze_reference(os.path.join(REF_UPLOADS, job["reference"]), job.get("bpm"))
-                        # 参考曲の区切りごとの歌の高さ。YuE2 が書いた楽譜を、音にする前にこれに合わせる（歌い出しはド・ミ・ソに直す）
+                        # 参考曲の区切りごとの歌の高さ。新しく作るときは使わない（2026-12-02: YuE2 の楽譜を書き換えないため）。修正で区切りを書き直すときの高さの目安に使う
                         import ref_analyze
                         job["range_target"] = ref_analyze.range_target(ana)
                         # 参考曲のコード進行（区切りの種類ごと）を、指定のキーのコード名に直して YuE2 の楽譜に差し込む

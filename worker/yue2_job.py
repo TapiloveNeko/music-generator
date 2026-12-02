@@ -809,9 +809,11 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
     else:
         req = p._request(style, lyrics, cot="full", seed=seed, cfg_scale=cfg)
         abc, plan = _write_score(p, req, head, seed)
-        if range_target:
+        # 2026-12-02: ユーザー「YuE2 が作ったものに対してアプリが勝手に手直ししてるならやめて」。
+        # 前は、YuE2 が書いた楽譜の歌の高さを参考曲の音域に合わせて動かし、歌い出しをド・ミ・ソに直していた（_fit_to_reference）。今は呼ばない
+        if range_target and False:
             abc, plan = _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, range_target, times)
-    if melody_shift and abc and not range_target:
+    if melody_shift and abc and not range_target and False:   # 2026-12-02: 同じ理由で、YuE2 が書いたメロディを下げる直しも呼ばない
         # YuE2 が書いた楽譜の歌のメロディを、音にする前にキーの音階に沿って下げる（伴奏とコードはそのまま）
         # 2026-11-16: YuE2 は言葉で「中低音」と伝えても、参考曲より 3〜6 半音高いメロディを書いたため
         abc = abc_edit.shift_melody(abc, [x[0] for x in abc_edit.sections(abc)], melody_shift)

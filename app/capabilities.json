@@ -10,10 +10,6 @@
      "status": "ok"
     },
     {
-     "name": "参考曲の音域に合うメロディーで作る",
-     "status": "ok"
-    },
-    {
      "name": "YuE2 への指示の強さ（右上の ⚙）",
      "status": "untested"
     }
