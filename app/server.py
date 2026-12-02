@@ -326,16 +326,23 @@ def analyze_reference(path, bpm):
     return json.load(open(os.path.join(d, "analysis.json"))), open(os.path.join(d, "summary.txt")).read()
 
 
-def progress_lines(path, keep=12):
-    """Modal の経過（worker/yue2_job.py の progress が書く【経過】の行）を、新しいものを下にして最大 keep 行返す"""
+def progress_lines(path):
+    """Modal の経過（worker/yue2_job.py の progress が書く【経過】の行。1 行の JSON）を、書かれた順のリストで返す。
+    画面（index.html の renderProgress）が案ごとにまとめて出す"""
+    out = []
     try:
         with open(path, errors="replace") as f:
-            lines = [l.split("【経過】", 1)[1].strip() for l in f if "【経過】" in l]
+            for l in f:
+                if "【経過】" not in l:
+                    continue
+                t = l.split("【経過】", 1)[1].strip()
+                try:
+                    out.append(json.loads(t))
+                except ValueError:
+                    out.append({"case": None, "kind": "line", "text": t})   # 前の版の書き方（ただの文）
     except OSError:
-        return ""
-    if len(lines) > keep:
-        lines = ["…（前の " + str(len(lines) - keep) + " 件は省略）"] + lines[-keep:]
-    return "\n".join(lines)
+        pass
+    return out
 
 
 def run_job(job, folder, resume=False):
@@ -407,8 +414,8 @@ def run_job(job, folder, resume=False):
                 pass
             # Modal から流れてくる経過（【経過】の行）を、生成中の画面に出す（2026-12-02 ユーザーの依頼）
             steps = progress_lines(os.path.join(tmp, "client.log"))
-            if steps and steps != state.get("detail"):
-                set_state(detail=steps)
+            if steps and steps != state.get("progress"):
+                set_state(progress=steps)
             time.sleep(1)
         st = "COMPLETE" if os.path.exists(os.path.join(tmp, "done")) else "ERROR"
         set_state(finished_at=time.time(), phase="結果を取り込んでいます")

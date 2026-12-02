@@ -108,6 +108,8 @@
   #spinner svg { animation: spin 1.2s linear infinite; }
   @keyframes spin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
   #detail { font-size: 1.4rem; color: rgba(255,255,255,.7); white-space: pre-wrap; line-height: 1.8; }
+  #detail .prog-case { font-weight: 700; color: #fff; margin-top: 1rem; }
+  #detail .prog-case:first-child { margin-top: 0; }
   @keyframes pulse { 50% { opacity: .5; } }
   /* 曲一覧の「生成中」の棒（終わるまでの割合は分からないので、行ったり来たりさせる） */
   .bar-run { width: 40%; animation: slide 1.6s ease-in-out infinite; }
@@ -583,6 +585,27 @@ function renderProgress() {
   if (s.started_at) lines.push("経過: " + fmt((s.running ? now : (s.finished_at || now)) - s.started_at));
   if (s.detail) lines.push("", s.detail);
   $("detail").textContent = lines.join("\n");
+  // Modal から届いた経過（何回目が何の理由で失敗したか）。案数が 2 以上なら、太字の「N案目」の下に案ごとにまとめる
+  // 「作成中…」の行は、その案の一番新しい行のときだけ出す（結果が出たら消える）
+  const ev = s.running ? (s.progress || []) : [];
+  if (ev.length) {
+    const groups = [];
+    for (const e of ev) {
+      let g = groups.find(x => x.case === e.case);
+      if (!g) groups.push(g = {case: e.case, items: []});
+      g.items.push(e);
+    }
+    const box = document.createElement("div"); box.className = "prog";
+    for (const g of groups) {
+      if (g.case != null) { const h = document.createElement("div"); h.className = "prog-case"; h.textContent = `${g.case}案目`; box.appendChild(h); }
+      g.items.forEach((e, k) => {
+        if (e.kind === "start" && k !== g.items.length - 1) return;
+        const d = document.createElement("div"); d.textContent = e.text; box.appendChild(d);
+      });
+    }
+    $("detail").appendChild(document.createTextNode("\n\n"));
+    $("detail").appendChild(box);
+  }
 }
 setInterval(() => { if (status.running) renderProgress(); }, 1000);
 let editFrom = null;   // 修正を頼んだ曲（失敗したときに戻る先）

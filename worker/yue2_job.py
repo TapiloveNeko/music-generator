@@ -57,10 +57,12 @@ def fail_why(judge_fail=None, entry_check=None):
     return "、".join(parts) or "判定に落ちた"
 
 
-def progress(msg):
+def progress(text, case=None, kind="line"):
     """生成中の画面に出す経過（2026-12-02 ユーザー「今何曲目を作っていて、何が理由で失敗したかをリアルタイムで」）。
-    印の付いた行を Modal からすぐ流し、アプリ（app/server.py）が読み取って画面に出す"""
-    print("【経過】" + msg, flush=True)
+    印（【経過】）の付いた 1 行の JSON を Modal からすぐ流し、アプリ（app/server.py・index.html）が案ごとにまとめて画面に出す。
+    case: 何案目か（案数が 2 以上のときだけ。画面では太字の「N案目」の下にまとめる）。
+    kind: "start" = 作成中の行（その案の一番新しい行のときだけ画面に出す）／"line" = 結果の行"""
+    print("【経過】" + json.dumps({"case": case, "kind": kind, "text": text}, ensure_ascii=False), flush=True)
 
 
 def remaining():
@@ -1675,8 +1677,8 @@ def generate(job):
         tries[i] = tries.get(i, 0) + 1
         seed = random.randrange(2 ** 31)
         t0 = time.time()
-        who = f"{i + 1}案目：" if n > 1 else ""   # 案数が 2 以上のときだけ、どの案かを付ける
-        progress(f"{who}曲を作成中…{try_label(tries[i])}")
+        case = i + 1 if n > 1 else None   # 案数が 2 以上のときだけ、画面で案ごとにまとめる
+        progress(f"曲を作成中…{try_label(tries[i])}", case, "start")
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,
                                        chords=job.get("chord_plan") if key and bpm and job.get("chord_forcing") else None,
@@ -1684,7 +1686,7 @@ def generate(job):
             times.pop("_sem_tokens", None); times.pop("_tok_rate", None)   # 音の記号は保存しない（修正の作り直しでだけ使う）
         except Exception as e:
             log(f"曲{i + 1}（{tries[i]}回目）: 失敗 {str(e)[:300]}")
-            progress(f"{who}{tries[i]}回目：失敗（{str(e)[:150]}）" + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"))
+            progress(f"{tries[i]}回目：失敗（{str(e)[:150]}）" + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"), case)
             if isinstance(e, RangeMismatch):
                 range_fail += 1
             gc.collect(); torch.cuda.empty_cache()
@@ -1706,10 +1708,10 @@ def generate(job):
         log(f"曲{i + 1}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
         if ok and n > 1:
             # 案数が 2 以上のときだけ、どの案ができたかを書く（ほかの案はまだ作っているため。1 案だけなら曲がそのまま画面に出るので書かない）
-            progress(f"{who}完成")
+            progress(f"{tries[i]}回目：完成", case)
         if not ok:   # 合格した曲はそのまま画面に出るので、1 案だけのときは経過に書かない（2026-12-02 ユーザー）
-            progress(f"{who}{tries[i]}回目：{fail_why(res.get('judge_fail'))}のため失敗"
-                     + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"))
+            progress(f"{tries[i]}回目：{fail_why(res.get('judge_fail'))}のため失敗"
+                     + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"), case)
         if not ok and tries[i] < tries_max:
             queue.append(i)
     json.dump(results, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1)
@@ -1906,7 +1908,7 @@ def edit(job):
     for attempt in range(1, tries + 1):
         if remaining() < EST:
             break
-        progress(f"曲を作り直し中…{try_label(attempt)}")
+        progress(f"曲を作り直し中…{try_label(attempt)}", kind="start")
         if carry is not None:
             abc, carry = carry, None
             log(f"修正 {attempt}回目: 歌い始めの言葉が乗った音を指定の高さに直した楽譜で、音にし直します")
