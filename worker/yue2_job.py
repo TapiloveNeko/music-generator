@@ -1704,7 +1704,10 @@ def generate(job):
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         results.append({"name": name, **{k: meta[k] for k in ("ok", "key_judged", "bpm_judged", "vocal", "sec", "length")}})
         log(f"曲{i + 1}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
-        if not ok:   # 合格した曲はそのまま画面に出るので、経過には書かない（2026-12-02 ユーザー）
+        if ok and n > 1:
+            # 案数が 2 以上のときだけ、どの案ができたかを書く（ほかの案はまだ作っているため。1 案だけなら曲がそのまま画面に出るので書かない）
+            progress(f"{who}完成")
+        if not ok:   # 合格した曲はそのまま画面に出るので、1 案だけのときは経過に書かない（2026-12-02 ユーザー）
             progress(f"{who}{tries[i]}回目：{fail_why(res.get('judge_fail'))}のため失敗"
                      + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"))
         if not ok and tries[i] < tries_max:
