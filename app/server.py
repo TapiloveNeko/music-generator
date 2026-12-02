@@ -184,7 +184,6 @@ def make_job(form):
         "lyrics": "" if auto_lyrics else convert_lyrics(form["lyrics"]),
     }
     cfg = form.get("cfg_scale")
-    job["engine"] = "flow" if form.get("engine") == "flow" else "yue2"
     job["cfg_scale"] = 1.0 if cfg is None else max(0.0, min(20.0, round(float(cfg), 1)))   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20、初期値 1.0）
     if form.get("melody_shift"):
         job["melody_shift"] = max(-7, min(7, int(form["melody_shift"])))
@@ -343,8 +342,7 @@ def run_job(job, folder, resume=False):
                         ana, job["reference_summary"] = analyze_reference(os.path.join(REF_UPLOADS, job["reference"]), job.get("bpm"))
                         # 参考曲の区切りごとの歌の高さ。YuE2 が書いた楽譜を、音にする前にこれに合わせる（歌い出しはド・ミ・ソに直す）
                         import ref_analyze
-                        if job.get("engine") != "flow":   # Flow Music には楽譜を渡せないので、区切りごとの高さの目標は使わない
-                            job["range_target"] = ref_analyze.range_target(ana)
+                        job["range_target"] = ref_analyze.range_target(ana)
                         # 参考曲のコード進行（区切りの種類ごと）を、指定のキーのコード名に直して YuE2 の楽譜に差し込む
                         # 2026-11-16: 楽譜の途中でコードを書き換えると、YuE2 が毎回違う形で楽譜を崩し、6 回とも差し込めなかったので止めている
                         if CHORD_FORCING and job.get("key") and job.get("bpm"):
@@ -366,21 +364,18 @@ def run_job(job, folder, resume=False):
                     job["writer"] = "Qwen（Claude を使えなかったため: " + str(e)[:200] + "）"
                 if state.get("cancel_requested"):
                     raise Cancelled()
-            flow = job.get("engine") == "flow"
-            if not flow:
-                add_readings(job)
-            set_state(phase="Flow Music で作る準備をしています" if flow else "Modal に送っています", detail="")
+            add_readings(job)
+            set_state(phase="Modal に送っています", detail="")
             os.makedirs(tmp, exist_ok=True)
             jp = os.path.join(tmp, "job.json")
             json.dump(job, open(jp, "w"), ensure_ascii=False)
             # Modal に渡した内容（楽譜・歌詞・修正の操作）も残す。曲の情報はブラウザの中にしかないため、失敗したときに同じ内容で確かめ直せるように
             os.makedirs(LOGS, exist_ok=True)
             json.dump(job, open(os.path.join(LOGS, os.path.basename(folder) + ".job.json"), "w"), ensure_ascii=False)
-            # Flow Music はアプリ専用の Chrome を操作して作る（worker/flow_job.py）。YuE2 は Modal で作る（worker/modal_yue2.py）
-            p = subprocess.Popen([sys.executable, os.path.join(WORKER, "flow_job.py" if flow else "modal_yue2.py"), jp, tmp],
+            p = subprocess.Popen([sys.executable, os.path.join(WORKER, "modal_yue2.py"), jp, tmp],
                                  stdout=open(os.path.join(tmp, "client.log"), "w"), stderr=subprocess.STDOUT,
                                  start_new_session=True, cwd=WORKER)
-            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Flow Music で生成中" if flow else "Modal で生成中")
+            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Modal で生成中")
         pid = state["pid"]
         while pid_alive(pid):
             if state.get("cancel_requested"):
@@ -402,9 +397,6 @@ def run_job(job, folder, resume=False):
         st = "COMPLETE" if os.path.exists(os.path.join(tmp, "done")) else "ERROR"
         set_state(finished_at=time.time(), phase="結果を取り込んでいます")
         out_dir = os.path.join(tmp, "outputs")
-        flow_err = None
-        if os.path.exists(os.path.join(out_dir, "flow_error.json")):   # Flow Music の操作が途中で止まった（ログインしていない・上限 など）
-            flow_err = json.load(open(os.path.join(out_dir, "flow_error.json"))).get("error")
         if os.path.exists(os.path.join(tmp, "log.txt")):
             shutil.move(os.path.join(tmp, "log.txt"), os.path.join(folder, "log.txt"))
             # 曲を画面に取り込むと一時置き場は消えるので、Modal のログは別の場所にも残す（失敗の理由を後から確かめるため）
@@ -438,13 +430,10 @@ def run_job(job, folder, resume=False):
         json.dump(info, open(os.path.join(folder, "settings.json"), "w"), ensure_ascii=False, indent=1)
         got = any(f.endswith((".mp3", ".flac")) and f != "original.mp3" for f in os.listdir(folder))
         try:
-            if job.get("engine") != "flow":
-                modal_cost.record_run(folder, job, client_full, got)   # Modal の料金の見積もり: 見積もりと実際を記録に足す
+            modal_cost.record_run(folder, job, client_full, got)   # Modal の料金の見積もり: 見積もりと実際を記録に足す
         except Exception as e:  # noqa: BLE001
             print("Modal の料金の記録に失敗:", repr(e), flush=True)
-        if flow_err and not got:
-            set_state(running=False, phase="失敗", detail=flow_err)
-        elif st == "COMPLETE" and not got:
+        if st == "COMPLETE" and not got:
             # Modal は最後まで動いたが、渡せる曲がなかった（修正の指示を読み取れなかった・判定に合格しなかった など）
             # 何で落ちたかを、そのまま書く（2026-11-27: 「判定（キー・BPM・声）に合格した曲ができませんでした」では何で引っかかったか分からない）
             why = "曲ができませんでした（落ちた理由が記録に残っていません）。"
@@ -474,8 +463,7 @@ def run_job(job, folder, resume=False):
                        + ("ほかの回は、判定に落ちました:\n" + "\n".join("・" + x for x in judge_fails) if judge_fails else ""))
             set_state(running=False, phase="失敗", detail=why)
         elif st != "COMPLETE":
-            msg = ("Flow Music での処理が途中で止まりました。" if job.get("engine") == "flow" or job.get("song", {}).get("engine") == "flow"
-                   else "Modal での処理が途中で止まりました。")
+            msg = "Modal での処理が途中で止まりました。"
             log = os.path.join(folder, "log.txt")
             if os.path.exists(log):
                 msg += "\n" + "".join(open(log, errors="replace").readlines()[-15:])
@@ -652,7 +640,6 @@ class GenerateForm(BaseModel):
     reference: str = ""        # アップロードした参考曲の番号（/reference の返事）
     reference_name: str = ""   # 参考曲のファイル名（表示用）
     melody_shift: int = 0      # YuE2 が書いた歌のメロディを、音にする前にキーの音階に沿って何度分動かすか（-2 = 3 度下げる）
-    engine: str = "yue2"       # 作る AI（"yue2" = YuE2 を Modal で／"flow" = Google Flow Music をアプリ専用の Chrome で操作）
 
 
 class ChatForm(BaseModel):
@@ -814,8 +801,7 @@ def generate(body: GenerateForm):
     if not job["auto_lyrics"] and not form["lyrics"].strip():
         return error(400, "歌詞が空です。歌詞を書くか、「おまかせ」を選んでください")
     try:
-        if job["engine"] != "flow":
-            job["modal_cost_estimate"] = modal_cost.estimate("generate", n_songs=job.get("n_songs", 1))   # Modal の料金の見積もり
+        job["modal_cost_estimate"] = modal_cost.estimate("generate", n_songs=job.get("n_songs", 1))   # Modal の料金の見積もり
     except Exception:  # noqa: BLE001
         pass
     key_part = (parsed["key_text"] or "キー指定なし").replace(" ", "")
@@ -856,13 +842,6 @@ def chat(body: ChatForm):
     meta = fill_ref_rates(form["meta"])
     if not form["message"].strip():
         return error(400, "メッセージが空です")
-    if meta.get("engine") == "flow":
-        # Flow Music で作った曲: 頼みは、その曲を作った Flow Music の会話（Producer）にそのまま送る（楽譜がないので、YuE2 のような区切りの操作はない）
-        msg = form["message"].strip()
-        return {"reply_ja": "この頼みを、この曲を作った Flow Music の会話にそのまま送って作り直します。"
-                            "作り直した曲は、キー・BPM・歌声の割合を測って、外れていればもう一度頼みます（2 回まで）。",
-                "ready": True, "ops": [{"type": "flow", "request": msg}],
-                "details": [{"title": "Flow Music に送る内容", "items": [{"text": msg}]}], "instructions_ja": msg}
     if not meta.get("abc") or not meta.get("lyrics"):
         return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
     claude_bridge.CANCEL.key = form.get("chat_id") or None
@@ -1190,10 +1169,7 @@ def edit(body: EditForm):
     if not form["request"].strip():
         return error(400, "修正の内容が空です")
     meta = form["meta"]
-    flow = meta.get("engine") == "flow"
-    if flow and not meta.get("flow_session"):
-        return error(400, "この曲を作った Flow Music の会話が記録に残っていないので、直せません")
-    if not flow and (not meta.get("abc") or not meta.get("style") or not meta.get("lyrics")):
+    if not meta.get("abc") or not meta.get("style") or not meta.get("lyrics"):
         return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
     with lock:
         if state.get("running"):
@@ -1211,14 +1187,8 @@ def edit(body: EditForm):
     ops = [o for o in form["ops"] if not (isinstance(o, dict) and o.get("type") == "title")]   # タイトルは曲の作り直しに関係ない
     job = {"mode": "edit", "request": form["request"].strip(), "song": keep, "max_tries": EDIT_TRIES,
            "ops": ops, "summary": form["summary"]}
-    if flow:
-        # Flow Music の会話に送る文は、相談の欄でユーザーが書いた文（ops の request）。曲を作った会話の URL も渡す
-        req = next((o.get("request") for o in ops if isinstance(o, dict) and o.get("type") == "flow" and o.get("request")), None)
-        keep.update({k: meta.get(k) for k in ("engine", "flow_session", "sound")})
-        job.update(engine="flow", request=(req or form["request"]).strip(), ops=[])
     try:
-        if not flow:
-            job["modal_cost_estimate"] = modal_cost.estimate("edit", ops, keep.get("abc"))   # Modal の料金の見積もり
+        job["modal_cost_estimate"] = modal_cost.estimate("edit", ops, keep.get("abc"))   # Modal の料金の見積もり
     except Exception:  # noqa: BLE001
         pass
     settings = {"form": {"prompt": meta.get("description", ""), "edit_request": form["request"].strip(),

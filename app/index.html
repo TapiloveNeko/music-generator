@@ -304,16 +304,6 @@
     <!-- 入力フォーム -->
     <section id="viewForm">
       <div class="panel">
-        <h2>作る AI</h2>
-        <div class="seg" role="radiogroup" aria-label="作る AI">
-          <button type="button" class="seg-btn eng-btn" data-engine="yue2" role="radio">YuE2</button>
-          <button type="button" class="seg-btn eng-btn" data-engine="flow" role="radio">Flow Music</button>
-        </div>
-        <input type="hidden" id="engine" value="yue2">
-        <div class="hint" id="engineHint"></div>
-      </div>
-
-      <div class="panel">
         <h2>1. どんな曲を作るか</h2>
         <textarea id="prompt" rows="5" placeholder="A♭メジャー、BPM125のJロック。中低音の男性ボーカルで早口に歌う。歪んでいないエレキギターとフィンガーベース。大人っぽくてかっこいい雰囲気。"></textarea>
         <div class="hint">キー（例: Gメジャー、Eマイナー、F#m、ト長調）とBPM（例: BPM125、テンポ140）は、楽譜で固定し、できた曲を判定して守らせます。それ以外（ジャンル・楽器・声・歌い方など）は、<span class="aiName">Claude</span> が英語の曲調の指示に直して、作曲 AI の YuE2 に渡します。こちらは守られる保証はありません。</div>
@@ -497,29 +487,19 @@ function updateHints() {
   const n = Math.min(10, Math.max(1, +$("n_songs").value || 1));
   const baseHint = `キーやBPMが指定と違う曲は自動で作り直し、3回作ってもだめならその曲は届きません。`;
   $("estimate").textContent = baseHint;
-  const eng = $("engine").value === "flow" ? "flow" : "yue2";
-  document.querySelectorAll(".eng-btn").forEach(b => { b.classList.toggle("active", b.dataset.engine === eng); b.setAttribute("aria-checked", b.dataset.engine === eng); });
-  $("engineHint").textContent = eng === "flow"
-    ? "Google Flow Music（無料の回数の中で作ります）。アプリが専用の Chrome を開いて Flow Music を操作します。最初の 1 回だけ、その Chrome で Google にログインしてください。楽譜は渡せないので、キーと BPM は指示の文に書いて作らせ、できた曲を判定して外れていれば作り直します。1 曲は 3 分ほどまでです。"
-    : "YuE2（Modal の GPU で作ります。料金がかかります）。キーと BPM は楽譜で固定して作らせます。";
-  if (eng === "flow") return finishHints();
   // Modal の料金の見積もり（Modal を使わなくなったら、この 3 行と「modal_cost」の行を消す）。案数を続けて変えたときは、最後の分だけ出す
   const tag = (updateHints.costTag = (updateHints.costTag || 0) + 1); $("estimate").style.whiteSpace = "pre-line";
   fetch(`/modal_cost?mode=generate&n_songs=${n}`).then(r => r.json()).then(j => { if (tag === updateHints.costTag) $("estimate").textContent = baseHint + "\n" + j.text; }).catch(() => {});
-  finishHints();
-}
-function finishHints() {
   const mode = $("lyrics_mode").value;
-  document.querySelectorAll(".seg-btn:not(.eng-btn)").forEach(b => { b.classList.toggle("active", b.dataset.mode === mode); b.setAttribute("aria-checked", b.dataset.mode === mode); });
+  document.querySelectorAll(".seg-btn").forEach(b => { b.classList.toggle("active", b.dataset.mode === mode); b.setAttribute("aria-checked", b.dataset.mode === mode); });
   $("lyricsWrite").hidden = mode !== "write";
   $("lyricsAuto").hidden = mode !== "auto";
 }
-document.querySelectorAll(".seg-btn:not(.eng-btn)").forEach(b => b.onclick = () => { $("lyrics_mode").value = b.dataset.mode; updateHints(); saveForm(); });
-document.querySelectorAll(".eng-btn").forEach(b => b.onclick = () => { $("engine").value = b.dataset.engine; updateHints(); saveForm(); });
+document.querySelectorAll(".seg-btn").forEach(b => b.onclick = () => { $("lyrics_mode").value = b.dataset.mode; updateHints(); saveForm(); });
 $("n_songs").addEventListener("input", updateHints);
 // 入力した内容をブラウザに保存して、リロードしても残す（保存できないブラウザでも動作はする）
 const FORM_KEY = "music-gen:form";
-const FORM_FIELDS = ["prompt", "lyrics", "lyrics_mode", "n_songs", "engine"];
+const FORM_FIELDS = ["prompt", "lyrics", "lyrics_mode", "n_songs"];
 function saveForm() {
   const v = {};
   for (const id of FORM_FIELDS) v[id] = $(id).type === "checkbox" ? $(id).checked : $(id).value;
@@ -580,7 +560,6 @@ $("go").onclick = async () => {
     auto_lyrics: $("lyrics_mode").value === "auto",
     n_songs: +$("n_songs").value,
     cfg_scale: cfgScale(),
-    engine: $("engine").value === "flow" ? "flow" : "yue2",
     reference: refId, reference_name: refId && f ? f.name : "",
   };
   const r = await fetch("/generate", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
@@ -954,13 +933,12 @@ async function renderSong(runId, name) {
   vs.forEach((v, i) => { const pb = $(`past-${i}`); if (pb) pastChat(pb, v.x); });   // その曲で相談した内容（読むだけ・全部表示）
   const last = vs[vs.length - 1];
   const lm = last.x.meta || {};
-  const lflow = lm.engine === "flow";
-  if (lflow ? !!lm.flow_session : (lm.abc && lm.style && lm.lyrics)) {
+  if (lm.abc && lm.style && lm.lyrics) {
     renderChat(last.run, last.x);
     $("chatSend").onclick = () => sendChat(last.run, last.x);
     { const ta = $("chatIn"); const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; }; ta.addEventListener("input", grow); }
     $("chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(last.run, last.x); } };
-    if (!lflow) setupManual(last.run, last.x);   // Flow Music の曲には楽譜がないので「選んで直す」はない
+    setupManual(last.run, last.x);
   }
   // 開いたときは、一番新しい曲の頭から（プレーヤーと歌詞を出し終わると上のセクションが伸びるので、最後にもう一度合わせる）
   const atChat = !!window._openAtChat; window._openAtChat = false;
@@ -1021,8 +999,7 @@ function sectionHtml(r, x, i, latest) {
   const f = r.settings.form || {}, t = r.settings.timing || {};
   const meta = x.meta || {};
   const lyrics = meta.lyrics || (f.auto_lyrics ? "" : f.lyrics) || "";
-  const isFlow = meta.engine === "flow";
-  const canEdit = latest && (isFlow ? !!meta.flow_session : !!(meta.abc && meta.style && meta.lyrics));
+  const canEdit = latest && !!(meta.abc && meta.style && meta.lyrics);
   const edit = r.edit || {};
   return `<section class="song-sec${i ? " later" : ""}" id="sec-${i}">
     <div class="sec-label">${secLabel(r, x, i)}</div>
@@ -1042,8 +1019,8 @@ function sectionHtml(r, x, i, latest) {
     ${lyrics ? `<div class="panel"><h2>歌詞${lyricsBy(f, r.settings.writer)}</h2>
       <div class="lyrics" id="lyr-${i}"></div><div class="hint" id="note-${i}"></div></div>` : ""}
     ${canEdit ? `<div class="panel">
-      <h2 ${isFlow ? "" : 'id="chatTitle"'}>${isFlow ? "この曲を Flow Music に頼んで直す" : `この曲を ${esc(aiName)} と相談して直す`}</h2>
-      ${isFlow ? "" : `<div class="tabs"><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>`}
+      <h2 id="chatTitle">この曲を ${esc(aiName)} と相談して直す</h2>
+      <div class="tabs"><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
       <div id="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
           <div class="mopts" id="mWhere"><span class="hint">読み込んでいます…</span></div>
@@ -1062,7 +1039,7 @@ function sectionHtml(r, x, i, latest) {
         <textarea id="chatIn" rows="2" placeholder="2番のサビの歌詞をもっと勢いのある感じにして"></textarea>
         <button class="btn-sub" id="chatSend" type="button">送る</button>
       </div>
-      ${isFlow ? `<div class="hint">書いた頼みを、この曲を作った Flow Music の会話（Producer）にそのまま送り、「この内容で作り直す」を押すと作り直します。作り直した曲は、キー・BPM・歌声の割合を測り、外れていればもう一度頼みます（2 回まで）。Flow Music には楽譜を渡せないので、区切りを選んで直す機能はありません。直した曲は、この画面の一番下に足します。Enter で改行、⌘+Enter で送信。</div>` : `<div class="hint">メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。</div>`}
+      <div class="hint">メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。</div>
       </div>
     </div>` : ""}
     ${!canEdit && (x.chat || []).some(m => m.text && !m.started) ? `<div class="panel"><h2>この曲で相談した内容</h2>
@@ -1196,16 +1173,6 @@ function yue2InputOf(r, x) {
   return d;
 }
 function flowHtml(r, x) {
-  const fm = x.meta || {};
-  if (fm.engine === "flow") {
-    // Flow Music で作った曲: Flow Music に渡した曲調の文と歌詞、作った会話の場所
-    return `<details class="flow"><summary>Flow Music への渡し方</summary>
-      <div class="step"><h3>曲調（Sound description）</h3><div class="k">作成: ${esc(String(r.settings.writer || "AI").split("（")[0])} が書いた曲調の指示に、アプリがキーと BPM を英語で書き足したもの</div><pre>${esc(fm.sound || "")}</pre></div>
-      <div class="step"><h3>歌詞（Lyrics）</h3><pre>${esc(fm.lyrics || "")}</pre></div>
-      ${fm.request ? `<div class="step"><h3>Flow Music の会話に送った頼み</h3><pre>${esc(fm.request)}</pre></div>` : ""}
-      ${fm.flow_session ? `<div class="step"><h3>作った Flow Music の会話</h3><pre>${esc(fm.flow_session)}</pre></div>` : ""}
-    </details>`;
-  }
   const inp = yue2InputOf(r, x);
   if (!inp) return "";
   const f = r.settings.form || {}, w = String(r.settings.writer || "").split("（")[0].trim() || "AI";

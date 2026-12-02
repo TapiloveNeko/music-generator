@@ -107,22 +107,6 @@
      "status": "no"
     }
    ]
-  },
-  {
-   "title": "Flow Music で作る・直す（作る AI で Flow Music を選んだとき）",
-   "items": [
-    {
-     "name": "Flow Music で新しく作る（キー・BPM の判定と作り直し付き）",
-     "status": "untested",
-     "note": "楽譜は渡せないので、キーと BPM は指示の文に書いて作らせ、できた曲を判定して外れていれば作り直す（3 回まで）。アプリ専用の Chrome で Flow Music を操作する。1 曲は 3 分ほどまで"
-    },
-    {
-     "name": "Flow Music の曲を、頼みの文で直す",
-     "how": "「Bメロをもっとゆったりに」",
-     "status": "untested",
-     "note": "頼みをそのまま Flow Music の会話に送る。区切りを選んで直す機能・歌い出しの音の指定はない"
-    }
-   ]
   }
  ]
 }
