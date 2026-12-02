@@ -579,13 +579,12 @@ let lastRunning = null, pollTimer = null, clockOffset = 0;
 function renderProgress() {
   const s = status;
   const now = Date.now() / 1000 + clockOffset;
-  $("phase").textContent = s.phase ? s.phase + (s.running ? "…" : "") : "";
+  // 前の版のアプリが書いた「Modal で生成中」も「作曲中」と出す（2026-12-02 ユーザー）
+  $("phase").textContent = s.phase ? s.phase.replace("Modal で生成中", "Modal で作曲中") + (s.running ? "…" : "") : "";
   $("spinner").hidden = !s.running;
   $("cancelBtn").hidden = !s.running || !!s.cancel_requested || !!s.finished_at;
-  const lines = [];
-  if (s.started_at) lines.push("経過: " + fmt((s.running ? now : (s.finished_at || now)) - s.started_at));
-  if (s.detail) lines.push("", s.detail);
-  $("detail").textContent = lines.join("\n");
+  // 並び: 知らせ（detail）→ 案ごとの経過 → 経過時間（キャンセルボタンのすぐ上。2026-12-02 ユーザー）
+  $("detail").textContent = s.detail || "";
   // Modal から届いた経過（何回目が何の理由で失敗したか）。案数が 2 以上なら、太字の「N案目」の下に案ごとにまとめる
   // 「作成中…」の行は、その案の一番新しい行のときだけ出す（結果が出たら消える）
   const ev = s.running ? (s.progress || []) : [];
@@ -604,8 +603,12 @@ function renderProgress() {
         const d = document.createElement("div"); d.textContent = e.text; box.appendChild(d);
       });
     }
-    $("detail").appendChild(document.createTextNode("\n\n"));
+    if (s.detail) $("detail").appendChild(document.createTextNode("\n\n"));
     $("detail").appendChild(box);
+  }
+  if (s.started_at) {
+    if ($("detail").childNodes.length) $("detail").appendChild(document.createTextNode("\n\n"));
+    $("detail").appendChild(document.createTextNode("経過: " + fmt((s.running ? now : (s.finished_at || now)) - s.started_at)));
   }
 }
 setInterval(() => { if (status.running) renderProgress(); }, 1000);
