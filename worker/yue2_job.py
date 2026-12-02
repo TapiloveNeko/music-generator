@@ -1704,9 +1704,7 @@ def generate(job):
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         results.append({"name": name, **{k: meta[k] for k in ("ok", "key_judged", "bpm_judged", "vocal", "sec", "length")}})
         log(f"曲{i + 1}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
-        if ok:
-            progress(f"{who}{tries[i]}回目：完成")
-        else:
+        if not ok:   # 合格した曲はそのまま画面に出るので、経過には書かない（2026-12-02 ユーザー）
             progress(f"{who}{tries[i]}回目：{fail_why(res.get('judge_fail'))}のため失敗"
                      + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"))
         if not ok and tries[i] < tries_max:
@@ -2032,7 +2030,8 @@ def edit(job):
         meta.update(res, ok=ok)
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         log(f"修正 {attempt}回目 {'合格' if ok else '不合格'}: {res} {times}")
-        progress(f"{attempt}回目：完成" if ok else f"{attempt}回目：{fail_why(res.get('judge_fail'), meta.get('entry_check'))}のため失敗")
+        if not ok:
+            progress(f"{attempt}回目：{fail_why(res.get('judge_fail'), meta.get('entry_check'))}のため失敗")
         result.update(ok=ok, name=name)
         if ok:
             result.pop("reason", None)
