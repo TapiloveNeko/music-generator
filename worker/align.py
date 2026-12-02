@@ -547,9 +547,7 @@ def split_reading(orig, rom):
     if cur:
         runs.append(cur)
     # 小さい「っ」は次の子音を重ねた 1 文字、漢字の続きは 1 文字以上（2026-11-15: 「言い訳」の「言」の読みが空になっていた）
-    pattern = "".join("([bcdfghjkmnpqrstvwxyz])" if r in ("っ", "ッ") else
-                      f"({re.escape(kana_rom(r))})" if len(r) == 1 and kana_rom(r) else "(.+?)" for r in runs)
-    m = re.fullmatch(pattern, rom)
+    m = _best_split(runs, rom)
     if not m:
         n = len(orig)
         parts = [""] * n
@@ -557,7 +555,7 @@ def split_reading(orig, rom):
             parts[min(n - 1, k * n // max(1, len(rom)))] += ch
         return parts
     parts = []
-    for r, got in zip(runs, m.groups()):
+    for r, got in zip(runs, m):
         if r in ("っ", "ッ"):   # 小さい「っ」は音として探さない（重ねた子音は、次の字の子音と同じ音なので）
             parts.append("")
             continue
@@ -575,6 +573,38 @@ def split_reading(orig, rom):
             sub.append(got[a0:round(len(got) * acc / total)])
         parts += sub
     return parts
+
+
+def _best_split(runs, rom):
+    """runs（かな 1 文字・小さい「っ」・漢字の続き）に、読み rom を割り当てる。合う割り当てが何通りかあるときは、
+    漢字の続きの読みの長さが、その漢字 1 字ずつの読みの長さに一番近いものを選ぶ。合わなければ None
+    （2026-12-02: 「拳を握る / kobushioniginru」で、「を」の o を「こぶし」の o に当てて「拳=k・を=o・握=bushionigi」と分け、
+      「拳」を歌っている時点で「握」まで光っていた。前は最初に見つかった割り当て（漢字はできるだけ短く）を使っていた）"""
+    best = [None, None]
+
+    def go(k, pos, got, cost):
+        if best[0] is not None and cost >= best[0]:
+            return
+        if k == len(runs):
+            if pos == len(rom):
+                best[0], best[1] = cost, list(got)
+            return
+        r = runs[k]
+        if r in ("っ", "ッ"):
+            if pos < len(rom) and rom[pos] in "bcdfghjkmnpqrstvwxyz":
+                go(k + 1, pos + 1, got + [rom[pos]], cost)
+            return
+        if len(r) == 1 and kana_rom(r):
+            kr = kana_rom(r)
+            if rom.startswith(kr, pos):
+                go(k + 1, pos + len(kr), got + [kr], cost)
+            return
+        want = len("".join(char_reading(c) for c in r)) or len(r)
+        for end in range(pos + 1, len(rom) + 1):
+            go(k + 1, end, got + [rom[pos:end]], cost + abs((end - pos) - want))
+
+    go(0, 0, [], 0)
+    return best[1]
 
 
 SMALL_KANA = "ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ"
