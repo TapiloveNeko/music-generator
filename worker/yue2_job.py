@@ -41,6 +41,12 @@ def log(*a):
     print(*a, flush=True)
 
 
+def progress(msg):
+    """生成中の画面に出す経過（2026-12-02 ユーザー「今何曲目を作っていて、何が理由で失敗したかをリアルタイムで」）。
+    印の付いた行を Modal からすぐ流し、アプリ（app/server.py）が読み取って画面に出す"""
+    print("【経過】" + msg, flush=True)
+
+
 def remaining():
     return BUDGET - (time.time() - T_START)
 
@@ -772,6 +778,8 @@ def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, spe
             st_log.append({"区切り": idx, "回": t_, "合った": ok_, "確かめた回数": n_chk, "言葉": r0.get("言葉"), "秒": r0.get("秒"), "高さ": r0.get("高さ"),
                            "拍": r0.get("拍"), "かかった秒": round(time.time() - t0)})
             log(f"途中の確かめ（区切り {idx}・{t_} 回目）:", json.dumps(st_log[-1], ensure_ascii=False))
+            progress(f"歌い出しの確かめ（{t_}回目）: 「{r0.get('言葉') or '-'}」高さ {r0.get('高さ') or '-'}・{r0.get('拍') or '-'} → "
+                     + ("合っていたので続きを作ります" if ok_ else "外れたので、その手前から作り直します"))
             if ok_:
                 kept = toks
                 break
@@ -1651,6 +1659,7 @@ def generate(job):
         tries[i] = tries.get(i, 0) + 1
         seed = random.randrange(2 ** 31)
         t0 = time.time()
+        progress(f"{i + 1}曲目（{tries[i]}回目）を作っています" + (f"（全 {n} 曲）" if n > 1 else ""))
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,
                                        chords=job.get("chord_plan") if key and bpm and job.get("chord_forcing") else None,
@@ -1658,6 +1667,7 @@ def generate(job):
             times.pop("_sem_tokens", None); times.pop("_tok_rate", None)   # 音の記号は保存しない（修正の作り直しでだけ使う）
         except Exception as e:
             log(f"曲{i + 1}（{tries[i]}回目）: 失敗 {str(e)[:300]}")
+            progress(f"{i + 1}曲目（{tries[i]}回目）失敗: {str(e)[:150]}" + (" → 作り直します" if tries[i] < tries_max else f" → {tries_max}回作ってもだめだったので、この曲は届きません"))
             if isinstance(e, RangeMismatch):
                 range_fail += 1
             gc.collect(); torch.cuda.empty_cache()
@@ -1677,6 +1687,11 @@ def generate(job):
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         results.append({"name": name, **{k: meta[k] for k in ("ok", "key_judged", "bpm_judged", "vocal", "sec", "length")}})
         log(f"曲{i + 1}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
+        if ok:
+            progress(f"{i + 1}曲目（{tries[i]}回目）合格: {res['key_judged']} / BPM {res['bpm_judged']}")
+        else:
+            progress(f"{i + 1}曲目（{tries[i]}回目）不合格: " + "／".join(res.get("judge_fail") or [])
+                     + (" → 作り直します" if tries[i] < tries_max else f" → {tries_max}回作ってもだめだったので、この曲は届きません"))
         if not ok and tries[i] < tries_max:
             queue.append(i)
     json.dump(results, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1)
@@ -1873,6 +1888,7 @@ def edit(job):
     for attempt in range(1, tries + 1):
         if remaining() < EST:
             break
+        progress(f"修正した曲（{attempt}回目）を作っています")
         if carry is not None:
             abc, carry = carry, None
             log(f"修正 {attempt}回目: 歌い始めの言葉が乗った音を指定の高さに直した楽譜で、音にし直します")
@@ -1910,9 +1926,11 @@ def edit(job):
                                   + (f"（指定 {librosa_note(want_['pitch'])}）" if want_.get("pitch") is not None else "")
                                   + (f"・{last.get('拍') or '-'}（指定 {'表拍' if want_.get('beat') == 'on' else '裏拍'}）" if want_.get("beat") else "")))
             log(result["reason"])
+            progress(result["reason"])
             break
         except RangeMismatch as e:
             log(f"修正 {attempt}回目: {e}")
+            progress(f"修正（{attempt}回目）失敗: {str(e)[:150]}")
             seed = random.randrange(2 ** 31)
             result.update(ok=False, reason="参考曲の歌の高さに合うメロディを作れませんでした")
             continue
@@ -1997,6 +2015,7 @@ def edit(job):
         meta.update(res, ok=ok)
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         log(f"修正 {attempt}回目 {'合格' if ok else '不合格'}: {res} {times}")
+        progress(f"修正した曲（{attempt}回目）{'合格' if ok else '不合格'}" + ("" if ok else ": " + (result.get("reason") or "／".join(res.get("judge_fail") or []))))
         result.update(ok=ok, name=name)
         if ok:
             result.pop("reason", None)

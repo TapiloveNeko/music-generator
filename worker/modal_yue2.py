@@ -48,9 +48,17 @@ def run(job: dict) -> dict:
                PYTORCH_ALLOC_CONF="expandable_segments:True", PYTHONPATH="/root/ace",
                HF_HOME="/models/huggingface", EST_SEC="300")
     t = time.time()
-    p = subprocess.run([sys.executable, "-u", "/root/ace/yue2_job.py"], cwd="/root/ace", env=env,
-                       capture_output=True, text=True)
-    log = p.stdout + p.stderr + f"\n終了コード {p.returncode} / 全体 {time.time() - t:.0f}秒\n"
+    # 1 行ずつ受け取り、生成中の画面に出す経過（【経過】の行）はすぐ流す。全部の行はこれまでどおり最後に log.txt で返す
+    # （2026-12-02 ユーザー「今何曲目を作っていて、何が理由で失敗したかをリアルタイムで表示して」）
+    p = subprocess.Popen([sys.executable, "-u", "/root/ace/yue2_job.py"], cwd="/root/ace", env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+    lines = []
+    for line in p.stdout:
+        lines.append(line)
+        if line.startswith("【経過】"):
+            print(line.rstrip("\n"), flush=True)
+    p.wait()
+    log = "".join(lines) + f"\n終了コード {p.returncode} / 全体 {time.time() - t:.0f}秒\n"
     models.commit()   # ダウンロードした AI のファイルを保存して、次回から使い回す
     files = {os.path.basename(f): open(f, "rb").read() for f in glob.glob("/root/out/*")}
     files["log.txt"] = log.encode()
