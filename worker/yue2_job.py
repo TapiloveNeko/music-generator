@@ -46,9 +46,15 @@ def try_label(n):
     return f"（{n}回目）" if n > 1 else ""
 
 
+def composing(n):
+    """作っている最中の行。1 回目は「作曲中…」、2 回目からは「2回目：作曲中…」（2026-12-02 ユーザー）"""
+    return f"{n}回目：作曲中…" if n > 1 else "作曲中…"
+
+
 def fail_why(judge_fail=None, entry_check=None):
     """経過に出す失敗の理由（「〜のため失敗」の「〜」の部分）"""
-    parts = [str(x).replace(" と判定された", "").replace("と判定された", "") for x in (judge_fail or [])]
+    # 画面では「キーが E minorのため失敗」のように短く書く（指定の値は画面の上に出ているので書かない。2026-12-02 ユーザーの例）
+    parts = [re.sub(r"\s*（.*?）\s*$", "", str(x).replace(" と判定された", "").replace("と判定された", "")).strip() for x in (judge_fail or [])]
     for r in entry_check or []:
         if not r.get("合った", True):
             bits = [f"高さが {r.get('高さ') or '-'}（指定 {r.get('指定の高さ')}）" if r.get("指定の高さ") else "",
@@ -1649,6 +1655,8 @@ def generate(job):
     key, scale, bpm = job.get("key"), job.get("scale", "major"), job.get("bpm")
     n = int(job.get("n_songs", 1))
     tries_max = int(job.get("max_tries", 3))
+    base = int(job.get("case_index", 1)) - 1          # 同時に作るときの、この GPU が受け持つ案の番号（0 始まり）
+    total = int(job.get("case_total", n))             # 全部の案数（画面で「N案目」を付けるか決める）
     # 曲調の指示と歌詞が両方とも渡されていれば、言語 AI（Qwen）は読み込まない
     need_llm = not job.get("style") or not (job.get("lyrics") or len(job.get("lyrics_list") or []) >= n)
     if need_llm:
@@ -1677,15 +1685,17 @@ def generate(job):
         tries[i] = tries.get(i, 0) + 1
         seed = random.randrange(2 ** 31)
         t0 = time.time()
-        case = i + 1 if n > 1 else None   # 案数が 2 以上のときだけ、画面で案ごとにまとめる
-        progress(f"曲を作成中…{try_label(tries[i])}", case, "start")
+        # 案数が 2 以上のときだけ、画面で案ごとにまとめる。同時に作るときは、1 台の GPU が 1 案を受け持つ（case_index が何案目か）
+        no = base + i + 1
+        case = no if total > 1 else None
+        progress(composing(tries[i]), case, "start")
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,
                                        chords=job.get("chord_plan") if key and bpm and job.get("chord_forcing") else None,
                                        melody_shift=int(job.get("melody_shift") or 0), range_target=job.get("range_target"))
             times.pop("_sem_tokens", None); times.pop("_tok_rate", None)   # 音の記号は保存しない（修正の作り直しでだけ使う）
         except Exception as e:
-            log(f"曲{i + 1}（{tries[i]}回目）: 失敗 {str(e)[:300]}")
+            log(f"曲{no}（{tries[i]}回目）: 失敗 {str(e)[:300]}")
             progress(f"{tries[i]}回目：失敗（{str(e)[:150]}）" + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"), case)
             if isinstance(e, RangeMismatch):
                 range_fail += 1
@@ -1693,7 +1703,7 @@ def generate(job):
             if tries[i] < tries_max:
                 queue.append(i)
             continue
-        name = f"song{i + 1}_try{tries[i]}"
+        name = f"song{no}_try{tries[i]}"
         meta = {"style": style, "lyrics": lyrics_list[i], "abc": abc, "seed": seed, "key": key, "scale": scale, "bpm": bpm, "cfg_scale": cfg,
                 "chord_plan": job.get("chord_plan"), "melody_shift": int(job.get("melody_shift") or 0), "range_target": job.get("range_target"),
                 "description": job.get("description", ""), "times": times,
@@ -1705,8 +1715,8 @@ def generate(job):
         meta.update(res, ok=ok, sec=round(time.time() - t0))
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         results.append({"name": name, **{k: meta[k] for k in ("ok", "key_judged", "bpm_judged", "vocal", "sec", "length")}})
-        log(f"曲{i + 1}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
-        if ok and n > 1:
+        log(f"曲{no}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
+        if ok and total > 1:
             # 案数が 2 以上のときだけ、どの案ができたかを書く（ほかの案はまだ作っているため。1 案だけなら曲がそのまま画面に出るので書かない）
             progress(f"{tries[i]}回目：完成", case)
         if not ok:   # 合格した曲はそのまま画面に出るので、1 案だけのときは経過に書かない（2026-12-02 ユーザー）
@@ -1908,7 +1918,7 @@ def edit(job):
     for attempt in range(1, tries + 1):
         if remaining() < EST:
             break
-        progress(f"曲を作り直し中…{try_label(attempt)}", kind="start")
+        progress(composing(attempt), kind="start")
         if carry is not None:
             abc, carry = carry, None
             log(f"修正 {attempt}回目: 歌い始めの言葉が乗った音を指定の高さに直した楽譜で、音にし直します")

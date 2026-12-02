@@ -65,11 +65,57 @@ def run(job: dict) -> dict:
     return files
 
 
+def split_cases(job):
+    """新しく作る案が 2 つ以上なら、1 案ずつの依頼に分ける（2026-12-02 ユーザー「複数案のときは同時並行にして」）。
+    案ごとに GPU を 1 台ずつ使い、同時に作る。作り直しは、それぞれの GPU の中で行う"""
+    n = int(job.get("n_songs", 1))
+    if job.get("mode") != "generate" or n <= 1:
+        return [job]
+    jobs = []
+    for i in range(n):
+        j = dict(job, n_songs=1, case_index=i + 1, case_total=n)
+        if job.get("lyrics_list"):
+            j["lyrics_list"] = [job["lyrics_list"][min(i, len(job["lyrics_list"]) - 1)]]
+        jobs.append(j)
+    return jobs
+
+
+def merge(results):
+    """案ごとの結果を 1 つにまとめる。曲のファイルは案の番号付き（song2_try1 など）なので重ならない。
+    結果の一覧（results.json・generate_result.json）はつなげ、log.txt は案ごとに区切って並べる"""
+    files, logs, res_all, judge_fails, range_fail = {}, [], [], [], 0
+    for k, f in enumerate(results, 1):
+        if not isinstance(f, dict):   # その案の GPU が途中で止まった
+            logs.append(f"===== {k}案目 =====\n途中で止まりました: {f!r}\n".encode())
+            judge_fails.append(f"{k}案目: 途中で止まりました（{str(f)[:200]}）")
+            continue
+        for name, data in f.items():
+            if name == "log.txt":
+                logs.append(f"===== {k}案目 =====\n".encode() + data)
+            elif name == "results.json":
+                res_all += json.loads(data)
+            elif name == "generate_result.json":
+                g = json.loads(data)
+                judge_fails += g.get("judge_fails") or []
+                range_fail += g.get("range_failures") or 0
+            else:
+                files[name] = data
+    files["results.json"] = json.dumps(res_all, ensure_ascii=False, indent=1).encode()
+    files["generate_result.json"] = json.dumps({"range_failures": range_fail, "judge_fails": judge_fails}, ensure_ascii=False).encode()
+    files["log.txt"] = b"\n".join(logs)
+    return files
+
+
 def main(job_path, out_dir):
     job = json.load(open(job_path))
     os.makedirs(os.path.join(out_dir, "outputs"), exist_ok=True)
+    jobs = split_cases(job)
     with modal.enable_output(), app.run():
-        files = run.remote(job)
+        if len(jobs) == 1:
+            files = run.remote(jobs[0])
+        else:
+            # 案の数だけ GPU を同時に使う。1 案が途中で止まっても、ほかの案の曲は受け取る
+            files = merge(list(run.map(jobs, order_outputs=True, return_exceptions=True)))
     for name, data in files.items():
         dst = os.path.join(out_dir, name if name == "log.txt" else os.path.join("outputs", name))
         open(dst, "wb").write(data)
