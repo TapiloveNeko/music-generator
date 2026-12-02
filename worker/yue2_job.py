@@ -1692,7 +1692,8 @@ def generate(job):
         case = no if total > 1 else None
         global CUR_CASE
         CUR_CASE = case
-        progress(composing(tries[i]), case, "start")
+        if total > 1 or tries[i] > 1:   # 1 案の 1 回目は、上に「Modal で作曲中…」と出ているので書かない（2026-12-02 ユーザー）
+            progress(composing(tries[i]), case, "start")
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,
                                        chords=job.get("chord_plan") if key and bpm and job.get("chord_forcing") else None,
@@ -1922,7 +1923,8 @@ def edit(job):
     for attempt in range(1, tries + 1):
         if remaining() < EST:
             break
-        progress(composing(attempt), kind="start")
+        if attempt > 1:   # 1 回目は、上に「Modal で作曲中…」と出ているので書かない
+            progress(composing(attempt), kind="start")
         if carry is not None:
             abc, carry = carry, None
             log(f"修正 {attempt}回目: 歌い始めの言葉が乗った音を指定の高さに直した楽譜で、音にし直します")
