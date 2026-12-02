@@ -63,11 +63,16 @@ def fail_why(judge_fail=None, entry_check=None):
     return "、".join(parts) or "判定に落ちた"
 
 
+CUR_CASE = None   # 今作っている案の番号（generate が入れる。下の関数の経過を、その案の所にまとめるため）
+
+
 def progress(text, case=None, kind="line"):
     """生成中の画面に出す経過（2026-12-02 ユーザー「今何曲目を作っていて、何が理由で失敗したかをリアルタイムで」）。
     印（【経過】）の付いた 1 行の JSON を Modal からすぐ流し、アプリ（app/server.py・index.html）が案ごとにまとめて画面に出す。
     case: 何案目か（案数が 2 以上のときだけ。画面では太字の「N案目」の下にまとめる）。
     kind: "start" = 作成中の行（その案の一番新しい行のときだけ画面に出す）／"line" = 結果の行"""
+    if case is None:
+        case = CUR_CASE
     print("【経過】" + json.dumps({"case": case, "kind": kind, "text": text}, ensure_ascii=False), flush=True)
 
 
@@ -180,33 +185,30 @@ def _write_score(p, req, head, seed):
 
 
 def _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, rng, times):
-    """YuE2 が書いた楽譜を、参考曲の区切りごとの音域に合わせ、歌い出しをド・ミ・ソに直す。
-    合わない区切りが残れば、乱数を変えて楽譜だけ書き直させ（RANGE_TRIES 回まで）、一番合うものを使う。
-    2026-11-16: YuE2 には音域を指定する入力がなく、毎回参考曲より 3〜9 半音高い歌を書いたため"""
+    """YuE2 が書いた楽譜の歌の高さを、参考曲の区切りごとの音域と比べる。外れていれば、楽譜を YuE2 にもう一度書かせる（RANGE_TRIES 回まで）。
+    アプリは楽譜を書き換えない（2026-12-02 ユーザー「音域が違ってたら作り直させればいい」。前は楽譜の高さを動かし、歌い出しも直していた）。
+    合う楽譜が書けなければ RangeMismatch（音にしない）"""
     targets, floor = rng["targets"], rng.get("floor")
-    best = None
     for k in range(RANGE_TRIES):
         if k:
             abc, plan = _write_score(p, req, head, seed + k)
         try:
-            a2, rep = abc_edit.fit_range(abc, targets, floor)
+            rep = abc_edit.range_report(abc, targets)
         except Exception as e:
-            log(f"音域合わせに失敗（{k + 1}回目の楽譜）:", str(e)[:200])
+            log(f"音域の確かめに失敗（{k + 1}回目の楽譜）:", str(e)[:200])
             continue
         ok = abc_edit.range_ok(rep, floor)
-        log(f"音域合わせ（{k + 1}回目の楽譜）:", "合った" if ok else "合わない区切りあり",
-            json.dumps(rep["区切り"], ensure_ascii=False)[:600])
-        if ok or best is None or abc_edit.range_score(rep) < abc_edit.range_score(best[1]):
-            best = (a2, rep, k)
-        if ok:   # 合った楽譜があれば、それを使う
-            break
-    if best is None or not abc_edit.range_ok(best[1], floor):
-        # 2026-11-20: 参考曲の高さに合わない楽譜は音にしない（ユーザーの指示。合わないまま曲にしても意味がないため）
-        raise RangeMismatch(f"参考曲の歌の高さに合う楽譜を {RANGE_TRIES} 回書かせても作れませんでした")
-    a2, rep, k = best
-    times["range_fit"] = {"楽譜を書いた回数": k + 1, "合った": True, **rep}
-    req2 = p._request(style, lyrics, cot="full", seed=seed, abc=a2, cfg_scale=cfg)
-    return a2, p.plan(request=req2)
+        log(f"音域の確かめ（{k + 1}回目の楽譜）:", "合った" if ok else "合わない", json.dumps(rep["区切り"], ensure_ascii=False)[:600])
+        if ok:
+            times["range_check"] = {"楽譜を書いた回数": k + 1, "合った": True, **rep}
+            return abc, plan
+        bad = [r for r in rep["区切り"] if any(abs(c - r["参考の中心"]) > abc_edit.RANGE_OK for c in r["中心"])]
+        if bad:
+            r0 = max(bad, key=lambda r: max(abs(c - r["参考の中心"]) for c in r["中心"]))
+            d = max((c - r0["参考の中心"] for c in r0["中心"]), key=abs)
+            progress(f"楽譜の音域が参考曲より{abs(d):.0f}半音{'高い' if d > 0 else '低い'}ため、楽譜を書き直し中…（{k + 2}回目）" if k + 1 < RANGE_TRIES else
+                     f"楽譜の音域が参考曲より{abs(d):.0f}半音{'高い' if d > 0 else '低い'}")
+    raise RangeMismatch(f"参考曲の音域に合う楽譜を {RANGE_TRIES} 回書かせても書けませんでした")
 
 
 class RangeMismatch(Exception):
@@ -843,7 +845,7 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         abc, plan = _write_score(p, req, head, seed)
         # 2026-12-02: ユーザー「YuE2 が作ったものに対してアプリが勝手に手直ししてるならやめて」。
         # 前は、YuE2 が書いた楽譜の歌の高さを参考曲の音域に合わせて動かし、歌い出しをド・ミ・ソに直していた（_fit_to_reference）。今は呼ばない
-        if range_target and False:
+        if range_target:   # 2026-12-02: 書き換えずに確かめ、外れていれば YuE2 に書き直させる形にして戻した
             abc, plan = _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, range_target, times)
     if melody_shift and abc and not range_target and False:   # 2026-12-02: 同じ理由で、YuE2 が書いたメロディを下げる直しも呼ばない
         # YuE2 が書いた楽譜の歌のメロディを、音にする前にキーの音階に沿って下げる（伴奏とコードはそのまま）
@@ -1688,6 +1690,8 @@ def generate(job):
         # 案数が 2 以上のときだけ、画面で案ごとにまとめる。同時に作るときは、1 台の GPU が 1 案を受け持つ（case_index が何案目か）
         no = base + i + 1
         case = no if total > 1 else None
+        global CUR_CASE
+        CUR_CASE = case
         progress(composing(tries[i]), case, "start")
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,

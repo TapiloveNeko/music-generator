@@ -1173,7 +1173,7 @@ function measureLatency() {
   } catch (e) {}
 }
 const aligning = new Set();   // 調べている最中の曲（同じ曲を二重に調べない）
-const TIMING_OK = "ctc25";   // これと違う方法で調べた時間（古い方法）は、開いたときに自動で調べ直す（ctc19: 2026-11-17 サビが光らない問題を直した）
+const TIMING_OK = "ctc26";   // これと違う方法で調べた時間（古い方法）は、開いたときに自動で調べ直す（ctc19: 2026-11-17 サビが光らない問題を直した）
 // 画面が古くなったら（サーバー側で画面やり方が新しくなったら）、再生していないときに自動で読み込み直す
 (() => {
   let first = null;
@@ -1274,7 +1274,17 @@ function renderLyrics(r, x, audio, box, note) {
     alignLyrics(r, x, again, note);
     return;
   }
-  if (m.lyric_timing_method !== TIMING_OK) {
+  if (m.lyric_timing_method === "ctc25") {
+    // ctc25 → ctc26 は読みの分け方の直しだけ。分け方が変わる言葉がある曲だけ合わせ直し、ほかは今の時間のまま新しい方法の印を付ける
+    note.textContent = "";
+    fetch("/timing_check", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lyrics: m.lyrics || ""})})
+      .then(r_ => r_.json()).then(async j => {
+        if (j.realign) {
+          if (note.isConnected) note.textContent = "歌っている位置を、より正確に合わせ直しています…（1〜2分）";
+          alignLyrics(r, x, again, note);
+        } else { m.lyric_timing_method = TIMING_OK; await dbPutRun(r); }
+      }).catch(() => {});
+  } else if (m.lyric_timing_method !== TIMING_OK) {
     // 古い方法の時間でも、合わせ直している間はそれで光らせ続ける（何も光らないと壊れたように見えるため）
     note.textContent = "歌っている位置を、より正確に合わせ直しています…（1〜2分）";
     alignLyrics(r, x, again, note);

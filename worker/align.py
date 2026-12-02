@@ -575,6 +575,45 @@ def split_reading(orig, rom):
     return parts
 
 
+def _first_split(runs, rom):
+    """前の版（ctc25）の割り当て: 最初に見つかったもの（漢字はできるだけ短く）。どの曲の時間を合わせ直す必要があるかを調べるのにだけ使う"""
+    pattern = "".join("([bcdfghjkmnpqrstvwxyz])" if r in ("っ", "ッ") else
+                      f"({re.escape(kana_rom(r))})" if len(r) == 1 and kana_rom(r) else "(.+?)" for r in runs)
+    m = re.fullmatch(pattern, rom)
+    return list(m.groups()) if m else None
+
+
+def _runs(orig):
+    runs, cur = [], ""
+    for ch in orig:
+        if kana_rom(ch) or ch in "っッ":
+            if cur:
+                runs.append(cur); cur = ""
+            runs.append(ch)
+        else:
+            cur += ch
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def needs_realign(lyrics):
+    """ctc25 で合わせた時間を、今の分け方（ctc26）で合わせ直す必要があるか。歌詞の中に、前と今で読みの分け方が変わる言葉があれば True
+    （2026-12-02: 変わるのは「拳を握る」のように、かなを挟む言葉の一部だけ。全部の曲を Modal で合わせ直さないため）"""
+    import yomi
+    for line in lyrics.splitlines():
+        if line.strip().startswith("["):
+            continue
+        for orig, ys in yomi.segment(line):
+            if not ys or not re.search(r"[\u3400-\u9fff]", orig) or re.search(r"[A-Za-z]", orig):
+                continue
+            rom = re.sub(r"[^a-z']", "", yomi.to_rom(ys[0]))
+            runs = _runs(orig)
+            if _first_split(runs, rom) != _best_split(runs, rom):
+                return True
+    return False
+
+
 def _best_split(runs, rom):
     """runs（かな 1 文字・小さい「っ」・漢字の続き）に、読み rom を割り当てる。合う割り当てが何通りかあるときは、
     漢字の続きの読みの長さが、その漢字 1 字ずつの読みの長さに一番近いものを選ぶ。合わなければ None
@@ -1634,7 +1673,7 @@ def align(wav_path, lyrics, abc=None):
                 # 文字ごとに音がはっきり聞こえる所へ動かす → 無音の中の言葉を出す → 行の最後の言葉を戻す
                 # （行の端を直す処理 fix_line_edges は、5 曲で行の歌い出しを悪くしたので使わない）
                 lines_out, debug = refine(items, sections, sec_of, lines_out, v16, em, vocab)
-                return {"lines": lines_out, "match_rate": round(rate, 3), "method": "ctc25", "debug": debug}
+                return {"lines": lines_out, "match_rate": round(rate, 3), "method": "ctc26", "debug": debug}
             for _, units in items:
                 for u in units:
                     u["t"] = None

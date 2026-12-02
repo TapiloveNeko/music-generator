@@ -220,7 +220,7 @@ def run_modal_sync(job, timeout=1800):
 
 ALIGN_CACHE = os.path.join(APP, "_align_cache")
 os.makedirs(ALIGN_CACHE, exist_ok=True)
-ALIGN_METHOD = "ctc25"   # 今の時間合わせのやり方の名前（worker/align.py が返す名前、index.html の TIMING_OK と同じ）
+ALIGN_METHOD = "ctc26"   # 今の時間合わせのやり方の名前（worker/align.py が返す名前、index.html の TIMING_OK と同じ）
 ALIGN_LOCK = threading.Semaphore(2)   # 時間合わせは同時に 2 件まで（2026-11-17: 画面から 20 件以上が一度に来て、ほとんどが失敗した）
 
 
@@ -359,7 +359,7 @@ def run_job(job, folder, resume=False):
                     if job.get("reference") and not job.get("reference_summary"):
                         set_state(phase="参考曲を分析しています", detail="")
                         ana, job["reference_summary"] = analyze_reference(os.path.join(REF_UPLOADS, job["reference"]), job.get("bpm"))
-                        # 参考曲の区切りごとの歌の高さ。新しく作るときは使わない（2026-12-02: YuE2 の楽譜を書き換えないため）。修正で区切りを書き直すときの高さの目安に使う
+                        # 参考曲の区切りごとの歌の高さ。YuE2 が書いた楽譜の歌の高さを、これと比べて確かめる（外れていれば YuE2 に書き直させる。アプリは書き換えない）
                         import ref_analyze
                         job["range_target"] = ref_analyze.range_target(ana)
                         # 参考曲のコード進行（区切りの種類ごと）を、指定のキーのコード名に直して YuE2 の楽譜に差し込む
@@ -997,6 +997,18 @@ def align(body: AlignForm):
     if not timing:
         return error(500, "歌詞の時間を合わせられませんでした")
     return {"lyric_timing": timing, "lyric_match_rate": rate, "lyric_timing_method": method}
+
+
+class TimingCheckForm(BaseModel):
+    lyrics: str
+
+
+@api.post("/timing_check")
+def timing_check(body: TimingCheckForm):
+    """前の方法（ctc25）で合わせた歌詞の時間を、合わせ直す必要があるか（2026-12-02: 読みの分け方を直した。変わる言葉がある曲だけ合わせ直す）"""
+    sys.path.insert(0, WORKER)
+    import align as align_lib
+    return {"realign": align_lib.needs_realign(body.lyrics)}
 
 
 NAME_JA = {"intro": "イントロ", "verse": "Aメロ", "pre-chorus": "Bメロ", "chorus": "サビ", "bridge": "Cメロ", "outro": "アウトロ", "interlude": "間奏"}

@@ -515,12 +515,27 @@ def apply_moves(abc, move):
 RANGE_OK = 2   # 区切りの中心が参考曲から何半音以内なら「合った」とするか
 
 
+def range_report(abc, targets):
+    """YuE2 が書いた楽譜を書き換えずに、区切りの名前ごとの歌の中心と最低音を測る（range_ok・range_score で使う形）。
+    2026-12-02: 楽譜の高さをアプリが動かす fit_range の代わりに、測って、合わなければ YuE2 に書き直させる"""
+    secs = sections(abc)
+    v = _vocal_by_section(abc)
+    report = []
+    for name, target in targets.items():
+        ins = [s[0] for s in secs if s[1] == name and s[0] in v]
+        if not ins:
+            continue
+        report.append({"区切り": name, "中心": [_median([p for _, p in v[i]]) for i in ins], "参考の中心": target,
+                       "最低音": min(min(p for _, p in v[i]) for i in ins)})
+    return {"区切り": report}
+
+
 def range_ok(report, floor=None):
     """fit_range の報告で、全部の区切りの中心が RANGE_OK 半音以内、歌い出しが主和音の音、最低音が参考曲より 2 半音以上下に出ない"""
     for r in report["区切り"]:
         if any(abs(c - r["参考の中心"]) > RANGE_OK for c in r["中心"]):
             return False
-        if any(p % 12 not in r.get("主和音", range(12)) for p in r["歌い出し"]):
+        if any(p % 12 not in r.get("主和音", range(12)) for p in r.get("歌い出し", [])):   # 歌い出しの音の決まりは、アプリが楽譜を動かしていたころのもの（range_report の報告にはない）
             return False
         if floor is not None and r["最低音"] < floor - 2:
             return False
