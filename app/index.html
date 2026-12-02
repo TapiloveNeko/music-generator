@@ -110,7 +110,8 @@
   #detail { font-size: 1.4rem; color: rgba(255,255,255,.7); white-space: pre-wrap; line-height: 1.8; }
   #detail .prog-case { font-weight: 700; color: #fff; margin-top: 1rem; }
   #detail .prog-case:first-child { margin-top: 0; }
-  #phase { margin-bottom: 4rem !important; }   /* 「Modal で作曲中…」の下を広めにあける（2026-12-02 ユーザー） */
+  #phase { margin-bottom: 4rem !important; }
+  #detail .prog-time { margin-top: 4rem; }   /* 案ごとの経過と経過時間の間を広めにあける（2026-12-02 ユーザー） */   /* 「Modal で作曲中…」の下を広めにあける（2026-12-02 ユーザー） */
   #detail .prog { display: inline-block; text-align: left; }   /* 経過のかたまりは真ん中に置き、中の行は左をそろえる */
   @keyframes pulse { 50% { opacity: .5; } }
   /* 曲一覧の「生成中」の棒（終わるまでの割合は分からないので、行ったり来たりさせる） */
@@ -608,8 +609,10 @@ function renderProgress() {
     $("detail").appendChild(box);
   }
   if (s.started_at) {
-    if ($("detail").childNodes.length) $("detail").appendChild(document.createTextNode("\n\n"));
-    $("detail").appendChild(document.createTextNode("経過: " + fmt((s.running ? now : (s.finished_at || now)) - s.started_at)));
+    const t = document.createElement("div"); t.className = "prog-time";
+    if (!$("detail").childNodes.length) t.style.marginTop = "0";
+    t.textContent = "経過: " + fmt((s.running ? now : (s.finished_at || now)) - s.started_at);
+    $("detail").appendChild(t);
   }
 }
 setInterval(() => { if (status.running) renderProgress(); }, 1000);
