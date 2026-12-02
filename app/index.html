@@ -311,7 +311,7 @@
         <div class="ref-row">
           <label class="btn-sub" for="refFile" id="refPick">ファイルを選ぶ</label>
           <input type="file" id="refFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
-          <span id="refName" class="ref-name">選んでいません</span>
+          <span id="refName" class="ref-name"></span>
           <button type="button" class="btn-sub" id="refClear" hidden>取り消す</button>
         </div>
         <div class="hint">参考曲をアップロードすると、Mac の中で曲を楽器ごとに分けて、構成と長さ・盛り上がり方・歌い方・音域・早口の度合い・ドラム／ベース／ギターの弾き方・コード進行を測り、<span class="aiName">Claude</span> が曲調の指示と歌詞の構成に反映します。キーと BPM は上に書いた指定が優先です。対応: wav / mp3 / flac / m4a / ogg / mp4</div>
@@ -545,11 +545,11 @@ $("refFile").onchange = () => {
       $("refName").textContent = f.name;
       $("refClear").hidden = false;
     })
-    .catch(e => { toast(e.message, {error: true}); $("refName").textContent = "選んでいません"; $("refFile").value = ""; $("refPick").hidden = false; })
+    .catch(e => { toast(e.message, {error: true}); $("refName").textContent = ""; $("refFile").value = ""; $("refPick").hidden = false; })
     .finally(() => { refUploading = null; });
 };
 $("refClear").onclick = () => {
-  refId = ""; $("refFile").value = ""; $("refName").textContent = "選んでいません"; $("refClear").hidden = true; $("refPick").hidden = false;
+  refId = ""; $("refFile").value = ""; $("refName").textContent = ""; $("refClear").hidden = true; $("refPick").hidden = false;
 };
 
 $("go").onclick = async () => {
