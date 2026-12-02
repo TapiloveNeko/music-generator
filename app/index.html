@@ -630,6 +630,7 @@ function renderProgress() {
       if (g.case != null) { const h = document.createElement("div"); h.className = "prog-case"; h.textContent = `${g.case}案目`; box.appendChild(h); }
       g.items.forEach((e, k) => {
         if (e.kind === "start" && k !== g.items.length - 1) return;
+        if (e.kind === "start" && g.case == null && e.text === "作曲中…") return;   // 1 案の 1 回目は、上の「Modal で作曲中…」と同じなので出さない
         const d = document.createElement("div"); d.textContent = e.text; box.appendChild(d);
       });
     }
