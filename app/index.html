@@ -111,6 +111,9 @@
   #detail .prog-case { font-weight: 700; color: #fff; margin-top: 1rem; }
   #detail .prog-case:first-child { margin-top: 0; }
   #phase { margin-bottom: 4rem !important; }
+  /* 入力の誤りは、ポップアップではなく、その欄のすぐ下に赤字で出す（2026-12-02 ユーザー） */
+  .field-err { color: #e74c3c; font-size: 1.3rem; margin-top: .6rem; white-space: pre-line; }
+  textarea.has-err { border-color: rgba(231,76,60,.8) !important; }
   #detail .prog-time { margin-top: 4rem; }   /* 案ごとの経過と経過時間の間を広めにあける（2026-12-02 ユーザー） */   /* 「Modal で作曲中…」の下を広めにあける（2026-12-02 ユーザー） */
   #detail .prog { display: inline-block; text-align: left; }   /* 経過のかたまりは真ん中に置き、中の行は左をそろえる */
   @keyframes pulse { 50% { opacity: .5; } }
@@ -311,6 +314,7 @@
       <div class="panel">
         <h2>1. どんな曲を作るか</h2>
         <textarea id="prompt" rows="5" placeholder="A♭メジャー、BPM125のJロック。中低音の男性ボーカルで早口に歌う。歪んでいないエレキギターとフィンガーベース。大人っぽくてかっこいい雰囲気。"></textarea>
+        <div class="field-err" id="promptErr" hidden></div>
         <div class="hint">キー（例: Gメジャー、Eマイナー、F#m、ト長調）とBPM（例: BPM125、テンポ140）は、楽譜で固定し、できた曲を判定して守らせます。それ以外（ジャンル・楽器・声・歌い方など）は、<span class="aiName">Claude</span> が英語の曲調の指示に直して、作曲 AI の YuE2 に渡します。こちらは守られる保証はありません。</div>
         <h3 class="ref-title">参考曲（なくてもOK）</h3>
         <div class="ref-row">
@@ -344,6 +348,7 @@
 叫べ叫べ 枯れた喉でも声を上げろ
 
 [Outro]"></textarea>
+        <div class="field-err" id="lyricsErr" hidden></div>
         <div class="hint">「イントロ」「Aメロ」「Bメロ」「サビ」「Cメロ」「間奏」「アウトロ」などの見出しを1行で書くと、アプリが YuE2 の分かる形（[Intro] [Verse] [Pre-Chorus] [Chorus] [Bridge] [Instrumental] [Outro]）に自動で置き換えます。見出しがなくても作れますが、その場合は歌詞をそのまま YuE2 に渡すので、どこがサビになるかなどは YuE2 次第です（Claude は歌詞に手を加えません）。</div>
         </div>
         <div class="hint mt" id="lyricsAuto" hidden>「1. どんな曲を作るか」に合わせて、<span class="aiName">Claude</span> が歌詞を作ります。日本語に英語のフレーズを混ぜて、韻を踏みます。テーマや一人称の指定がなければ、勝負事や人生などスケールの大きいテーマで、一人称は「俺」にします。1曲ごとに別の歌詞になります。作った歌詞は、できた曲の画面で見られます。</div>
@@ -358,6 +363,7 @@
       </div>
 
 
+      <div class="field-err" id="goErr" hidden style="text-align:center"></div>
       <button class="btn-primary" id="go">生成する</button>
       <div class="hint" style="text-align:center">ボタンを押したら、このページは開いたままでも閉じてもOKです。</div>
     </section>
@@ -557,7 +563,22 @@ $("refClear").onclick = () => {
   refId = ""; $("refFile").value = ""; $("refName").textContent = ""; $("refClear").hidden = true; $("refPick").hidden = false;
 };
 
+// 入力の誤りを、欄の下に赤字で出す（id: promptErr / lyricsErr / goErr）。書き直したら消す
+function fieldErr(id, msg, input) {
+  $(id).textContent = msg || ""; $(id).hidden = !msg;
+  if (input) $(input).classList.toggle("has-err", !!msg);
+}
+function clearFieldErrs() { fieldErr("promptErr", "", "prompt"); fieldErr("lyricsErr", "", "lyrics"); fieldErr("goErr", ""); }
+$("prompt").addEventListener("input", () => fieldErr("promptErr", "", "prompt"));
+$("lyrics").addEventListener("input", () => fieldErr("lyricsErr", "", "lyrics"));
+document.querySelectorAll(".seg-btn").forEach(b => b.addEventListener("click", () => fieldErr("lyricsErr", "", "lyrics")));
 $("go").onclick = async () => {
+  clearFieldErrs();
+  const auto = $("lyrics_mode").value === "auto";
+  let bad = false;
+  if (!$("prompt").value.trim()) { fieldErr("promptErr", "「どんな曲を作るか」を書いてください", "prompt"); bad = true; }
+  if (!auto && !$("lyrics").value.trim()) { fieldErr("lyricsErr", "歌詞が空です。歌詞を書くか、「おまかせ」を選んでください", "lyrics"); bad = true; }
+  if (bad) { (document.querySelector(".field-err:not([hidden])") || $("go")).scrollIntoView({behavior: "smooth", block: "center"}); return; }
   $("go").disabled = true;
   if (refUploading) await refUploading;   // アップロードの途中なら、終わるのを待つ
   const f = $("refFile").files[0];
@@ -570,7 +591,14 @@ $("go").onclick = async () => {
   };
   const r = await fetch("/generate", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const j = await r.json();
-  if (!r.ok) { toast(j.error, {error: true}); $("go").disabled = false; return; }
+  if (!r.ok) {
+    // サーバーが返した誤りも、関係する欄の下に出す（どの欄か分からないものは「生成する」の上）
+    const msg = j.error || "生成を始められませんでした";
+    if (/歌詞/.test(msg)) fieldErr("lyricsErr", msg, "lyrics");
+    else if (/どんな曲|入力を確認/.test(msg)) fieldErr("promptErr", msg, "prompt");
+    else fieldErr("goErr", msg);
+    $("go").disabled = false; return;
+  }
   show("progress");
   poll();
 };
