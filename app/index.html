@@ -309,10 +309,10 @@
         <div class="hint">キー（例: Gメジャー、Eマイナー、F#m、ト長調）とBPM（例: BPM125、テンポ140）は、楽譜で固定し、できた曲を判定して守らせます。それ以外（ジャンル・楽器・声・歌い方など）は、<span class="aiName">Claude</span> が英語の曲調の指示に直して、作曲 AI の YuE2 に渡します。こちらは守られる保証はありません。</div>
         <h3 class="ref-title">参考曲（なくてもOK）</h3>
         <div class="ref-row">
-          <label class="btn-sub" for="refFile">ファイルを選ぶ</label>
+          <label class="btn-sub" for="refFile" id="refPick">ファイルを選ぶ</label>
           <input type="file" id="refFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
           <span id="refName" class="ref-name">選んでいません</span>
-          <button type="button" class="btn-sub" id="refClear" hidden>外す</button>
+          <button type="button" class="btn-sub" id="refClear" hidden>取り消す</button>
         </div>
         <div class="hint">参考曲をアップロードすると、Mac の中で曲を楽器ごとに分けて、構成と長さ・盛り上がり方・歌い方・音域・早口の度合い・ドラム／ベース／ギターの弾き方・コード進行を測り、<span class="aiName">Claude</span> が曲調の指示と歌詞の構成に反映します。キーと BPM は上に書いた指定が優先です。対応: wav / mp3 / flac / m4a / ogg / mp4</div>
       </div>
@@ -536,6 +536,7 @@ $("refFile").onchange = () => {
   refId = "";
   $("refName").textContent = f.name + "（アップロード中…）";
   $("refClear").hidden = true;
+  $("refPick").hidden = true;   // 参考曲は 1 曲だけなので、選んでいる間は「ファイルを選ぶ」を出さない（取り消すと戻る）
   refUploading = fetch("/reference", {method: "POST", headers: {"X-Filename": encodeURIComponent(f.name)}, body: f})
     .then(async r => {
       const j = await r.json();
@@ -544,11 +545,11 @@ $("refFile").onchange = () => {
       $("refName").textContent = f.name;
       $("refClear").hidden = false;
     })
-    .catch(e => { toast(e.message, {error: true}); $("refName").textContent = "選んでいません"; $("refFile").value = ""; })
+    .catch(e => { toast(e.message, {error: true}); $("refName").textContent = "選んでいません"; $("refFile").value = ""; $("refPick").hidden = false; })
     .finally(() => { refUploading = null; });
 };
 $("refClear").onclick = () => {
-  refId = ""; $("refFile").value = ""; $("refName").textContent = "選んでいません"; $("refClear").hidden = true;
+  refId = ""; $("refFile").value = ""; $("refName").textContent = "選んでいません"; $("refClear").hidden = true; $("refPick").hidden = false;
 };
 
 $("go").onclick = async () => {
