@@ -394,7 +394,7 @@ def run_job(job, folder, resume=False):
             p = subprocess.Popen([sys.executable, os.path.join(WORKER, "modal_yue2.py"), jp, tmp],
                                  stdout=open(os.path.join(tmp, "client.log"), "w"), stderr=subprocess.STDOUT,
                                  start_new_session=True, cwd=WORKER)
-            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Modal で生成中")
+            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Modal で作曲中")
         pid = state["pid"]
         while pid_alive(pid):
             if state.get("cancel_requested"):
@@ -1251,7 +1251,7 @@ def main():
         elif state.get("running"):
             state.update(running=False, phase="失敗", detail="送信前にアプリが閉じられました")
     print(f"曲生成アプリを開きました: {url}")
-    print("このウィンドウを閉じるとアプリも止まります（Modal で生成中の分は、次に開いたときに取り込みます）")
+    print("このウィンドウを閉じるとアプリも止まります（Modal で作曲中の分は、次に開いたときに取り込みます）")
     if not os.environ.get("MG_NO_BROWSER"):   # アプリを直したあとの起動し直しでは、ブラウザを開かない
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(api, host="127.0.0.1", port=PORT, log_level="warning")
