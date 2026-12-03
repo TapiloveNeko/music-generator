@@ -723,3 +723,198 @@ def limited_abc(pipe, request, head, shape, next_mark, seed, log=print):
             text += s
     log(f"枠の中で書かせました: {shape} / 枠を外れて選び直した数 {rejected} / {time.time() - t0:.0f}秒")
     return text, time.time() - t0, rejected
+
+
+# ---------------- 新しく作る曲の楽譜を、区切りごとの高さの枠の中で書かせる ----------------
+# 2026-12-04 ユーザー「枠をはめる作りも実装して」: YuE2 が楽譜を 1 文字ずつ書く途中で、参考曲がある区切り（A メロ・サビなど）の歌の音が
+# 目標の高さから外れる候補を選ばせない（書き終えた楽譜をアプリが直すのではない）。枠は区切りの書き直し（SectionLimiter）と同じ基準:
+#   - 音の高さ: 参考曲の最低音 -2 半音 〜 その区切りの真ん中 +5 半音
+#   - 真ん中の高さ: その区切りの真ん中 ±2 半音より低い音（高い音）が、ほかの音より多くならない
+# リズム・小節の数・メロディーの形は YuE2 が選ぶ。参考曲にない区切り（イントロなど）と伴奏の行には枠をかけない
+class PitchLimiter:
+    def __init__(self, head_text, targets, floor, tol=2):
+        import abc_edit
+        self.targets, self.floor, self.tol = targets or {}, floor, tol
+        m = re.search(r"^K:\s*(\S+)", head_text, re.M)
+        self.key = m.group(1) if m else "C"
+        self.sig = abc_edit.keysig(self.key)
+        self.section, self.voice, self.line = None, None, ""
+        self.counts = [0, 0, 0]   # 今の区切りで書いた歌の音（真ん中より低い・近い・高い）
+        self.relax = False
+        self._reset_note()
+        self.local = {}
+        for ch in head_text:
+            self.feed(ch)
+
+    def _reset_note(self):
+        self.in_quote, self.acc, self.letter, self.marks = False, "", "", 0
+
+    def copy(self):
+        c = PitchLimiter.__new__(PitchLimiter)
+        c.__dict__.update(self.__dict__)
+        c.counts = list(self.counts)
+        c.local = dict(self.local)
+        return c
+
+    def _active(self):
+        return self.voice == "Vocal" and self.section in self.targets and not self.line.startswith(("V", "%"))
+
+    def _pitch(self):
+        import abc_edit
+        L = self.letter.upper()
+        if self.acc:
+            alt = {"=": 0, "_": -1, "__": -2, "^": 1, "^^": 2}.get(self.acc, 0)
+        else:
+            alt = self.local.get(L, self.sig[L])
+        return 60 + abc_edit.NATURAL[L] + (12 if self.letter.islower() else 0) + 12 * self.marks + alt - 12   # 楽譜は歌を 1 オクターブ上に書く
+
+    def _ok(self, p):
+        c = self.targets[self.section]
+        if self.floor is not None and p < self.floor - 2:
+            return False
+        if p > c + 5:
+            return False
+        if self.relax:
+            return True
+        lo, mid, hi = self.counts
+        if lo + mid + hi < 2:
+            return True
+        if p < c - self.tol:
+            return lo + 1 <= mid + hi
+        if p > c + self.tol:
+            return hi + 1 <= mid + lo
+        return True
+
+    def _close(self):
+        """書いていた音を確定して数える"""
+        if self.letter and self._active():
+            p = self._pitch()
+            c = self.targets[self.section]
+            self.counts[0 if p < c - self.tol else 2 if p > c + self.tol else 1] += 1
+            if self.acc:
+                self.local[self.letter.upper()] = {"=": 0, "_": -1, "__": -2, "^": 1, "^^": 2}.get(self.acc, 0)
+        self.acc, self.letter, self.marks = "", "", 0
+
+    def feed(self, s):
+        """文字列を順に読む。枠を外れる文字があれば False（途中まで読んだ状態は壊れるので、確かめるときは allows を使う）"""
+        for ch in s:
+            if ch == "\n":
+                self._close()
+                line = self.line.strip()
+                if line.startswith("%"):
+                    self.section = line[1:].strip().split()[0] if line[1:].strip() else None
+                    self.counts = [0, 0, 0]
+                v = re.match(r"^V:\s*(\w+)", line)
+                if v:
+                    self.voice = v.group(1)
+                self.line = ""
+                self.local = {}
+                self.in_quote = False
+                continue
+            self.line += ch
+            if not self._active():
+                continue
+            if self.in_quote:
+                if ch == '"':
+                    self.in_quote = False
+                continue
+            if ch == '"':
+                self._close()
+                self.in_quote = True
+            elif ch in "_^=":
+                if self.letter:
+                    self._close()
+                self.acc += ch
+            elif ch in "ABCDEFGabcdefg":
+                self._close_keep_acc()
+                self.letter = ch
+                if not self._ok(self._pitch()):
+                    return False
+            elif ch in ",'":
+                if self.letter:
+                    self.marks += 1 if ch == "'" else -1
+                    if not self._ok(self._pitch()):
+                        return False
+            else:
+                self._close()
+                if ch == "|":
+                    self.local = {}
+        return True
+
+    def _close_keep_acc(self):
+        acc = self.acc if not self.letter else ""
+        self._close()
+        self.acc = acc
+
+    def allows(self, s):
+        return self.copy().feed(s)
+
+
+def ranged_abc(pipe, request, head, targets, floor, seed, log=print):
+    """head に続けて、楽譜全体を YuE2 に書かせる。参考曲がある区切りの歌の音だけ、高さの枠の中で選ばせる。(楽譜, 書いたトークン, 選び直した数)"""
+    import time
+    import torch
+    from yue2.modeling_yue2 import StaticKVCache
+    from yue2.protocol import token_prefixes, ABC_END
+    from yue2.sampling import distribution
+    tok = pipe.tokenizer
+    model = pipe._load_model()
+    sampling = pipe.generation_config.abc
+    device = next(model.parameters()).device
+    dtype = next(model.parameters()).dtype
+    lim = PitchLimiter(head, targets, floor)
+    prefix = token_prefixes(request, tok) + tok.encode(head)
+    cfg = model.config
+    cache = StaticKVCache(num_layers=cfg.num_hidden_layers, batch_size=1, num_kv_heads=cfg.num_key_value_heads,
+                          max_seq_len=len(prefix) + sampling.max_tokens + 8, head_dim=cfg.head_dim, dtype=dtype, device=device)
+    gen = torch.Generator(device=device).manual_seed(seed)
+    t0, rejected, relaxed = time.time(), 0, 0
+    with torch.inference_mode():
+        logits = model(torch.tensor([prefix], device=device), past_key_values=cache, use_cache=True, logits_to_keep=1).logits[:, -1, :]
+        text, history, step = head, [], 0
+        while step < sampling.max_tokens:
+            raw = logits.reshape(-1).float().clone()
+            scores = distribution(logits, sampling, history, step, "abc").clone()
+            tid, s = None, None
+            for _ in range(50):   # 枠を外れる候補は外して、YuE2 の確率どおりに選び直す
+                if not torch.isfinite(scores).any():
+                    break
+                t_ = int(torch.multinomial(scores.softmax(-1), 1, generator=gen).item())
+                if t_ == ABC_END:
+                    tid, s = t_, ""
+                    break
+                cand = tok.decode([t_])
+                if lim.allows(cand):
+                    tid, s = t_, cand
+                    break
+                scores[..., t_] = -torch.inf
+                rejected += 1
+            if tid is None:
+                # 50 回続けて外れたら、確率の高い順に枠に合う一番上の候補を使う。それもなければ真ん中の枠だけ外す（音域の枠は守る）
+                order = torch.argsort(raw, descending=True)[:20000].tolist()
+                for relax in (False, True):
+                    lim.relax = relax
+                    for t_ in order:
+                        if t_ == ABC_END:
+                            continue
+                        cand = tok.decode([t_])
+                        if cand and lim.allows(cand):
+                            tid, s = t_, cand
+                            break
+                    if tid is not None:
+                        relaxed += int(relax)
+                        break
+                if tid is None:
+                    lim.relax = False
+                    log("高さの枠の中で書ける続きが見つからず、楽譜を途中で止めました")
+                    break
+            step += 1
+            if tid == ABC_END:
+                break
+            lim.feed(s)
+            lim.relax = False
+            history.append(tid)
+            text += s
+            logits = model(torch.tensor([[tid]], device=device), past_key_values=cache, use_cache=True, logits_to_keep=1).logits[:, -1, :]
+    log(f"高さの枠の中で楽譜を書かせました: {time.time() - t0:.0f}秒 / 枠で外した候補 {rejected} / 真ん中の枠を外した所 {relaxed}")
+    return text, history, rejected

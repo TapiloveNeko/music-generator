@@ -194,6 +194,20 @@ def _write_score(p, req, head, seed):
     return abc, SymbolicPlan(req, abc, abc_ids, token_prefixes(req, p.tokenizer, abc_ids), timing, trunc)
 
 
+def _write_score_ranged(p, req, head, seed, rng):
+    """楽譜を、参考曲の区切りごとの高さの枠の中で YuE2 に書かせる（abc_chords.ranged_abc）。(楽譜, 計画)
+    2026-12-04 ユーザー「枠をはめる作りも実装して」: 書き終わってから測って捨てるのではなく、書く途中で外れる音を選ばせない"""
+    import abc_chords
+    from yue2.pipeline import SymbolicPlan
+    from yue2.protocol import token_prefixes
+    t0 = time.time()
+    text, ids, rejected = abc_chords.ranged_abc(p, req, head, rng["targets"], rng.get("floor"), seed, log)
+    abc_tools.parse(text)   # 読めない楽譜は使わない（例外にして、その回は失敗）
+    abc_ids = p.tokenizer.encode(text)   # コードを差し込んだ楽譜と同じく、楽譜から作ったトークンにする
+    return text, SymbolicPlan(req, text, abc_ids, token_prefixes(req, p.tokenizer, abc_ids),
+                              {"seconds": time.time() - t0, "output_tokens": len(abc_ids), "rejected": rejected}, False)
+
+
 def _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, rng, times):
     """YuE2 が書いた楽譜の歌の高さを、参考曲の区切りごとの音域と比べる。外れていれば、楽譜を YuE2 にもう一度書かせる（RANGE_TRIES 回まで）。
     アプリは楽譜を書き換えない（2026-12-02 ユーザー「音域が違ってたら作り直させればいい」。前は楽譜の高さを動かし、歌い出しも直していた）。
@@ -202,7 +216,7 @@ def _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, rng, ti
     for k in range(RANGE_TRIES):
         if k:
             progress(composing(next_att()), kind="start")
-            abc, plan = _write_score(p, req, head, seed + k)
+            abc, plan = _write_score_ranged(p, req, head, seed + k, rng)
         try:
             rep = abc_edit.range_report(abc, targets)
         except Exception as e:
@@ -856,7 +870,8 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         req, abc, plan = times.pop("_result")
     else:
         req = p._request(style, lyrics, cot="full", seed=seed, cfg_scale=cfg)
-        abc, plan = _write_score(p, req, head, seed)
+        # 参考曲があれば、高さの枠の中で書かせる（2026-12-04）。なければ YuE2 の書くまま
+        abc, plan = _write_score_ranged(p, req, head, seed, range_target) if range_target else _write_score(p, req, head, seed)
         # 2026-12-02: ユーザー「YuE2 が作ったものに対してアプリが勝手に手直ししてるならやめて」。
         # 前は、YuE2 が書いた楽譜の歌の高さを参考曲の音域に合わせて動かし、歌い出しをド・ミ・ソに直していた（_fit_to_reference）。今は呼ばない
         if range_target:   # 2026-12-02: 書き換えずに確かめ、外れていれば YuE2 に書き直させる形にして戻した
