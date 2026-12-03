@@ -193,6 +193,8 @@ def make_job(form):
             raise ValueError("参考曲が見つかりません。もう一度アップロードしてください")
         job["reference"] = ref
         job["reference_name"] = form.get("reference_name") or ref
+        if form.get("reference_part"):
+            job["reference_part"] = form["reference_part"]
     return job, p
 
 
@@ -307,16 +309,16 @@ def pid_alive(pid):
         return False
 
 
-def analyze_reference(path, bpm):
+def analyze_reference(path, bpm, quiet=False):
     """参考曲の分析を別の処理で動かす（worker/ref_pipeline.py）。キャンセルされたら止める。(分析結果, Claude に渡す文章)"""
     p = subprocess.Popen([sys.executable, "-u", os.path.join(WORKER, "ref_pipeline.py"), path, REFS, str(bpm or "")],
                          cwd=WORKER, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     tail = []
     for line in p.stdout:
-        if line.startswith("LOG "):
+        if line.startswith("LOG ") and not quiet:   # 相談の欄などから呼んだとき（quiet）は、生成中の画面の表示を書き換えない
             set_state(detail=line[4:].strip())
         tail = (tail + [line])[-20:]
-        if state.get("cancel_requested"):
+        if state.get("cancel_requested") and not quiet:
             os.killpg(p.pid, signal.SIGTERM)
             p.wait()
             raise Cancelled()
@@ -345,14 +347,30 @@ def progress_lines(path):
     return out
 
 
-def reference_meta(ref, bpm):
+def ref_target(ana, part=None):
+    """参考曲の音域の目標。曲全体なら区切りごと。曲の一部なら、ユーザーが答えた部分だけ（答えがなければ比べない）（2026-12-04）"""
+    import ref_analyze
+    if ref_analyze.is_full_song(ana):
+        return ref_analyze.range_target(ana)
+    return ref_analyze.part_target(ana, part) if part else None
+
+
+def part_note(ana, part):
+    """曲の一部の参考曲のとき、Claude に渡す分析の頭に付ける説明"""
+    import ref_analyze
+    if ref_analyze.is_full_song(ana):
+        return ""
+    return (f"※この参考曲は曲の一部だけ（ユーザーによると {part or '不明'} の部分）。下の区切りの名前と構成は当てにならないので、"
+            f"歌詞の区切りの並び・行数は参考曲に合わせず、ふつうの構成で書く。歌い方・楽器の弾き方は、{part or 'その部分'}の参考にする。\n\n")
+
+
+def reference_meta(ref, bpm, part=None):
     """相談の欄で選んだ参考曲を分析して (音域の目標, Claude に渡す分析の文章) を返す。同じ曲は 2 回目から保存した分析を使う。
     （2026-12-03 ユーザー「修正の画面でも参考曲を選べるように」）"""
     if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]+", ref or "") or not os.path.exists(os.path.join(REF_UPLOADS, ref)):
         raise ValueError("参考曲が見つかりません。もう一度選んでください")
-    import ref_analyze
-    ana, summary = analyze_reference(os.path.join(REF_UPLOADS, ref), bpm)
-    return ref_analyze.range_target(ana), summary
+    ana, summary = analyze_reference(os.path.join(REF_UPLOADS, ref), bpm, quiet=True)
+    return ref_target(ana, part), part_note(ana, part) + summary
 
 
 def run_job(job, folder, resume=False):
@@ -369,9 +387,10 @@ def run_job(job, folder, resume=False):
                     if job.get("reference") and not job.get("reference_summary"):
                         set_state(phase="参考曲を分析しています", detail="")
                         ana, job["reference_summary"] = analyze_reference(os.path.join(REF_UPLOADS, job["reference"]), job.get("bpm"))
+                        job["reference_summary"] = part_note(ana, job.get("reference_part")) + job["reference_summary"]
                         # 参考曲の区切りごとの歌の高さ。YuE2 が書いた楽譜の歌の高さを、これと比べて確かめる（外れていれば YuE2 に書き直させる。アプリは書き換えない）
                         import ref_analyze
-                        job["range_target"] = ref_analyze.range_target(ana)
+                        job["range_target"] = ref_target(ana, job.get("reference_part"))
                         # 参考曲のコード進行（区切りの種類ごと）を、指定のキーのコード名に直して YuE2 の楽譜に差し込む
                         # 2026-11-16: 楽譜の途中でコードを書き換えると、YuE2 が毎回違う形で楽譜を崩し、6 回とも差し込めなかったので止めている
                         if CHORD_FORCING and job.get("key") and job.get("bpm"):
@@ -672,6 +691,7 @@ class GenerateForm(BaseModel):
     cfg_scale: float = 1.0     # YuE2 への指示の強さ（cfg_scale。右上の設定で 0〜20 を 0.1 刻みで選ぶ。初期値 1.0）
     reference: str = ""        # アップロードした参考曲の番号（/reference の返事）
     reference_name: str = ""   # 参考曲のファイル名（表示用）
+    reference_part: str = ""   # 参考曲が曲の一部のとき、ユーザーが答えたどの部分か（Aメロ／Bメロ／サビ／Cメロ）
     melody_shift: int = 0      # YuE2 が書いた歌のメロディを、音にする前にキーの音階に沿って何度分動かすか（-2 = 3 度下げる）
 
 
@@ -681,6 +701,7 @@ class ChatForm(BaseModel):
     message: str
     chat_id: str = ""      # 画面の「キャンセル」で止めるための印
     reference: str = ""    # 相談の欄で選んだ参考曲の番号（/reference の返事。なければ空）
+    reference_part: str = ""   # 参考曲が曲の一部のとき、どの部分か
 
 
 class AlignForm(BaseModel):
@@ -702,6 +723,7 @@ class EditForm(BaseModel):
     summarized: bool = False   # request が、これまでの指示を Claude が要約したものか
     cfg_scale: float | None = None   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20）。なければ元の曲と同じ強さ
     reference: str = ""    # 相談の欄で選んだ参考曲の番号。あれば、その参考曲の音域で書き直しを確かめる
+    reference_part: str = ""   # 参考曲が曲の一部のとき、どの部分か
 
 
 def error(code, msg):
@@ -821,6 +843,24 @@ async def upload_reference(request: Request):
     return {"ok": True, "reference": ref, "name": name}
 
 
+class RefInfoForm(BaseModel):
+    reference: str
+
+
+@api.post("/reference_info")
+def reference_info(body: RefInfoForm):
+    """参考曲を分析して、曲全体か一部かを返す（一部なら、画面がどの部分かをユーザーに聞く）。同じ曲は 2 回目から分析を使い回す"""
+    import ref_analyze
+    ref = body.reference
+    if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]+", ref or "") or not os.path.exists(os.path.join(REF_UPLOADS, ref)):
+        return error(400, "参考曲が見つかりません。もう一度選んでください")
+    try:
+        ana, _ = analyze_reference(os.path.join(REF_UPLOADS, ref), None, quiet=True)
+    except Exception as e:  # noqa: BLE001
+        return error(500, f"参考曲を分析できませんでした: {e}")
+    return {"full": ref_analyze.is_full_song(ana), "length": ana.get("曲の長さ（秒）")}
+
+
 @api.post("/generate")
 def generate(body: GenerateForm):
     form = body.model_dump()
@@ -881,7 +921,7 @@ def chat(body: ChatForm):
         return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
     if form.get("reference"):
         try:
-            rt, summary = reference_meta(form["reference"], meta.get("bpm"))
+            rt, summary = reference_meta(form["reference"], meta.get("bpm"), form.get("reference_part"))
             meta = dict(meta, range_target=rt or meta.get("range_target"), reference_summary=summary)
         except Exception as e:  # noqa: BLE001
             return error(400, f"参考曲を分析できませんでした: {e}")
@@ -1236,7 +1276,7 @@ def edit(body: EditForm):
     meta = fill_ref_rates(meta)
     if form.get("reference"):   # 相談の欄で選んだ参考曲の音域で、書き直しを確かめる
         try:
-            rt, _ = reference_meta(form["reference"], meta.get("bpm"))
+            rt, _ = reference_meta(form["reference"], meta.get("bpm"), form.get("reference_part"))
             if rt:
                 meta = dict(meta, range_target=rt)
         except Exception as e:  # noqa: BLE001

@@ -520,6 +520,38 @@ def chord_plan(r, length=8):
 SECTION_EN = {"Aメロ": "verse", "Bメロ": "pre-chorus", "サビ": "chorus", "Cメロ": "bridge"}
 
 
+PART_EN = {"Aメロ": "verse", "Bメロ": "pre-chorus", "サビ": "chorus", "Cメロ": "bridge"}
+
+
+def is_full_song(r):
+    """曲全体か（2026-12-04）。区切りの名前（一番高い所がサビ…）は曲全体を前提にした決まりなので、曲の一部だけのファイルでは当てにならない。
+    1 分半以上あり、サビとサビ以外の歌の区切りが両方見つかったときだけ、曲全体とみなす。それ以外は、どの部分かをユーザーに聞く"""
+    names = {s["名前"] for s in r.get("区切り", []) if s.get("歌")}
+    return r.get("曲の長さ（秒）", 0) >= 90 and "サビ" in names and bool(names - {"サビ"})
+
+
+def part_target(r, part):
+    """曲の一部だけの参考曲を、ユーザーが答えた部分（part: Aメロ／Bメロ／サビ／Cメロ）の目標にする。
+    その部分の歌の真ん中の高さ（区切りごとの値の真ん中）と最低音を、その区切りの種類だけの目標にする。ほかの区切りは比べない"""
+    import librosa
+    import statistics
+    cs, lows, rates = [], [], []
+    for s in r.get("区切り", []):
+        v = s.get("歌")
+        if not v:
+            continue
+        cs.append(int(librosa.note_to_midi(v["中心の高さ"])))
+        lows.append(int(librosa.note_to_midi(v["音域"].split("〜")[0])))
+        if v.get("1秒あたりの音の数", 0) >= 1.5:
+            rates.append(v["1秒あたりの音の数"])
+    if not cs or part not in PART_EN:
+        return None
+    c = int(round(statistics.median(cs)))
+    lows = [lo for lo in lows if c - lo <= 7] or lows
+    en = PART_EN[part]
+    return {"targets": {en: c}, "floor": min(lows), "rates": ({en: round(statistics.median(rates), 2)} if rates else {}), "part": part}
+
+
 def range_target(r):
     """YuE2 の楽譜を合わせる目標: 区切りの種類ごとの歌の中心（最初に出てきた区切りの値。MIDI 番号）と、歌の最低音。
     最低音は、中心より 7 半音より下の値を測り間違い（別の音を拾った）として除いてから一番低いもの"""

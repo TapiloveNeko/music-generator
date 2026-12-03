@@ -114,6 +114,10 @@
   /* 入力の誤りは、ポップアップではなく、その欄のすぐ下に赤字で出す（2026-12-02 ユーザー） */
   .field-err { color: #e74c3c; font-size: 1.3rem; margin-top: .6rem; white-space: pre-line; }
   textarea.has-err { border-color: rgba(231,76,60,.8) !important; }
+  .ref-part { margin-top: 1rem; font-size: 1.3rem; }
+  .ref-part .q { margin-bottom: .6rem; }
+  .ref-part .opts { display: flex; gap: .8rem; flex-wrap: wrap; }
+  .ref-part .opts button.on { background: #8e44ad; border-color: #8e44ad; color: #fff; }
   #detail .prog-time { margin-top: 4rem; }   /* 案ごとの経過と経過時間の間を広めにあける（2026-12-02 ユーザー） */   /* 「Modal で作曲中…」の下を広めにあける（2026-12-02 ユーザー） */
   #detail .prog { display: inline-block; text-align: left; }   /* 経過のかたまりは真ん中に置き、中の行は左をそろえる */
   @keyframes pulse { 50% { opacity: .5; } }
@@ -323,6 +327,8 @@
           <span id="refName" class="ref-name"></span>
           <button type="button" class="btn-sub" id="refClear" hidden>取り消す</button>
         </div>
+        <div class="ref-part" id="refPart" hidden></div>
+        <div class="field-err" id="refErr" hidden></div>
         <div class="hint">参考曲をアップロードすると、Mac の中で曲を楽器ごとに分けて、構成と長さ・盛り上がり方・歌い方・音域・早口の度合い・ドラム／ベース／ギターの弾き方・コード進行を測り、<span class="aiName">Claude</span> が曲調の指示と歌詞の構成に反映します。キーと BPM は上に書いた指定が優先です。対応: wav / mp3 / flac / m4a / ogg / mp4</div>
       </div>
 
@@ -552,25 +558,62 @@ $("refFile").onchange = () => {
     .then(async r => {
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "アップロードできませんでした");
-      refId = j.reference;
+      refId = j.reference; refPart = ""; refFull = null;
       $("refName").textContent = f.name;
       $("refClear").hidden = false;
       saveRef(j.reference, f.name);
+      checkRef();
     })
     .catch(e => { toast(e.message, {error: true}); $("refName").textContent = ""; $("refFile").value = ""; $("refPick").hidden = false; })
     .finally(() => { refUploading = null; });
 };
 $("refClear").onclick = () => {
-  refId = ""; $("refFile").value = ""; $("refName").textContent = ""; $("refClear").hidden = true; $("refPick").hidden = false;
-  saveRef("", "");
+  refId = ""; refPart = ""; refFull = null; $("refFile").value = ""; $("refName").textContent = ""; $("refClear").hidden = true; $("refPick").hidden = false;
+  saveRef("", ""); showRefPart(); fieldErr("refErr", "");
 };
+// ---------- 参考曲が曲の一部のとき、どの部分かを聞く（2026-12-04 ユーザー「わからなかったらどこですかって返して、答えた部分だけ参考曲の音域に」） ----------
+// 曲全体かどうかはサーバーが分析して決める（/reference_info）。一部なら、ここで A メロ／B メロ／サビ／C メロ を選んでもらう
+const PARTS = ["Aメロ", "Bメロ", "サビ", "Cメロ"];
+function renderPartAsk(box, info, onPick) {
+  // info: {state: "checking" | "full" | "part", part}
+  if (!info || info.state === "full") { box.hidden = true; box.innerHTML = ""; return; }
+  box.hidden = false;
+  if (info.state === "checking") { box.innerHTML = '<div class="q hint" style="margin:0">参考曲が曲全体か一部かを調べています…（初めての曲は 1 分ほど）</div>'; return; }
+  box.innerHTML = `<div class="q">この参考曲は曲の一部のようです。曲のどの部分ですか？（選んだ部分だけ、この参考曲の音域に合わせます）</div>
+    <div class="opts">${PARTS.map(p => `<button type="button" class="btn-sub${info.part === p ? " on" : ""}" data-part="${p}">${p}</button>`).join("")}</div>`;
+  box.querySelectorAll("[data-part]").forEach(b => b.onclick = () => onPick(b.dataset.part));
+}
+async function refInfo(id) {
+  const resp = await fetch("/reference_info", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({reference: id})});
+  const j = await resp.json();
+  if (!resp.ok) throw new Error(j.error || "参考曲を分析できませんでした");
+  return j.full;
+}
+let refFull = null, refPart = "", refChecking = null;
+function showRefPart() {
+  renderPartAsk($("refPart"), !refId ? null : refFull === null ? {state: "checking"} : refFull ? {state: "full"} : {state: "part", part: refPart},
+    p => { refPart = p; saveRef(refId, $("refName").textContent); fieldErr("refErr", ""); showRefPart(); });
+}
+function checkRef() {
+  if (!refId) return;
+  refFull = null; showRefPart();
+  const id = refId;
+  refChecking = refInfo(id).then(full => { if (refId === id) { refFull = full; saveRef(refId, $("refName").textContent); showRefPart(); } })
+    .catch(e => { if (refId === id) { refFull = null; $("refPart").hidden = true; fieldErr("refErr", e.message); } })
+    .finally(() => { refChecking = null; });
+}
+
 // 選んだ参考曲を、画面を読み込み直しても残す（2026-12-03: 読み込み直すと参考曲を忘れ、画面では選んでいるつもりのまま参考曲なしで作っていた）。
 // ファイルはサーバー（app/_refs/uploads）に残っているので、番号と名前だけをブラウザに覚えておく
 const REF_KEY = "music-gen:reference";
-function saveRef(id, name) { try { id ? localStorage.setItem(REF_KEY, JSON.stringify({id, name})) : localStorage.removeItem(REF_KEY); } catch (e) {} }
+function saveRef(id, name) { try { id ? localStorage.setItem(REF_KEY, JSON.stringify({id, name, full: refFull, part: refPart})) : localStorage.removeItem(REF_KEY); } catch (e) {} }
 try {
   const v = JSON.parse(localStorage.getItem(REF_KEY) || "null");
-  if (v && v.id) { refId = v.id; $("refName").textContent = v.name || v.id; $("refClear").hidden = false; $("refPick").hidden = true; }
+  if (v && v.id) {
+    refId = v.id; refPart = v.part || ""; refFull = v.full ?? null;
+    $("refName").textContent = v.name || v.id; $("refClear").hidden = false; $("refPick").hidden = true;
+    if (refFull === null) checkRef(); else showRefPart();
+  }
 } catch (e) {}
 
 // 入力の誤りを、欄の下に赤字で出す（id: promptErr / lyricsErr / goErr）。書き直したら消す
@@ -578,7 +621,7 @@ function fieldErr(id, msg, input) {
   $(id).textContent = msg || ""; $(id).hidden = !msg;
   if (input) $(input).classList.toggle("has-err", !!msg);
 }
-function clearFieldErrs() { fieldErr("promptErr", "", "prompt"); fieldErr("lyricsErr", "", "lyrics"); fieldErr("goErr", ""); }
+function clearFieldErrs() { fieldErr("promptErr", "", "prompt"); fieldErr("lyricsErr", "", "lyrics"); fieldErr("goErr", ""); fieldErr("refErr", ""); }
 $("prompt").addEventListener("input", () => fieldErr("promptErr", "", "prompt"));
 $("lyrics").addEventListener("input", () => fieldErr("lyricsErr", "", "lyrics"));
 document.querySelectorAll(".seg-btn").forEach(b => b.addEventListener("click", () => fieldErr("lyricsErr", "", "lyrics")));
@@ -588,6 +631,8 @@ $("go").onclick = async () => {
   let bad = false;
   if (!$("prompt").value.trim()) { fieldErr("promptErr", "「どんな曲を作るか」を書いてください", "prompt"); bad = true; }
   if (!auto && !$("lyrics").value.trim()) { fieldErr("lyricsErr", "歌詞が空です。歌詞を書くか、「おまかせ」を選んでください", "lyrics"); bad = true; }
+  if (refId && refChecking) await refChecking;   // 曲全体か一部かを調べている途中なら、終わるのを待つ
+  if (refId && refFull === false && !refPart) { fieldErr("refErr", "参考曲が曲のどの部分かを選んでください"); bad = true; }
   if (bad) { (document.querySelector(".field-err:not([hidden])") || $("go")).scrollIntoView({behavior: "smooth", block: "center"}); return; }
   $("go").disabled = true;
   if (refUploading) await refUploading;   // アップロードの途中なら、終わるのを待つ
@@ -598,6 +643,7 @@ $("go").onclick = async () => {
     n_songs: +$("n_songs").value,
     cfg_scale: cfgScale(),
     reference: refId, reference_name: refId ? (f ? f.name : $("refName").textContent) : "",
+    reference_part: refId && refFull === false ? refPart : "",
   };
   const r = await fetch("/generate", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const j = await r.json();
@@ -1100,6 +1146,7 @@ function sectionHtml(r, x, i, latest) {
         <span id="chatRefName" class="ref-name"></span>
         <button type="button" class="btn-sub" id="chatRefClear" hidden>取り消す</button>
       </div>
+      <div class="ref-part" id="chatRefPart" hidden style="margin-bottom:1rem"></div>
       <div class="tabs"><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
       <div id="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
@@ -1620,7 +1667,8 @@ function chainRef(r, x) {
   for (const v of groupOf(rootKeyOf(r, x))) {
     if (v.x.chatRef !== undefined) ref = v.x.chatRef;   // null = 取り消した
     else if (ref === null && !isEdit(v.run) && (v.run.settings.form || {}).reference)
-      ref = {id: v.run.settings.form.reference, name: v.run.settings.form.reference_name || v.run.settings.form.reference};
+      ref = {id: v.run.settings.form.reference, name: v.run.settings.form.reference_name || v.run.settings.form.reference,
+             part: v.run.settings.form.reference_part || ""};
     if (v.x === x) break;
   }
   return ref;
@@ -1630,6 +1678,14 @@ function setupChatRef(r, x) {
     const ref = chainRef(r, x);
     $("chatRefName").textContent = ref ? ref.name : "";
     $("chatRefClear").hidden = !ref; $("chatRefPick").hidden = !!ref;
+    // 曲の一部の参考曲なら、どの部分かを聞く（選んだ部分だけ、その音域で書き直しを確かめる）
+    renderPartAsk($("chatRefPart"), !ref ? null : ref.full === undefined || ref.full === null ? {state: "checking"} : ref.full ? {state: "full"} : {state: "part", part: ref.part},
+      async p => { x.chatRef = Object.assign({}, chainRef(r, x), {part: p}); await dbPutRun(r); show(); });
+    if (ref && (ref.full === undefined || ref.full === null) && !show.busy) {
+      show.busy = true;
+      refInfo(ref.id).then(async full => { x.chatRef = Object.assign({}, chainRef(r, x), {full}); await dbPutRun(r); })
+        .catch(e => toast(e.message, {error: true})).finally(() => { show.busy = false; if ($("chatRefPart")) show(); });
+    }
   };
   show();
   $("chatRefFile").onchange = async () => {
@@ -1640,7 +1696,7 @@ function setupChatRef(r, x) {
       const resp = await fetch("/reference", {method: "POST", headers: {"X-Filename": encodeURIComponent(f.name)}, body: f});
       const j = await resp.json();
       if (!resp.ok) throw new Error(j.error || "アップロードできませんでした");
-      x.chatRef = {id: j.reference, name: f.name};
+      x.chatRef = {id: j.reference, name: f.name, full: null, part: ""};
       await dbPutRun(r);
     } catch (e) { toast(e.message, {error: true}); }
     $("chatRefFile").value = ""; show();
@@ -1703,7 +1759,7 @@ async function runChat(r, x) {
   let goEdit = null, restartAfter = false;
   try {
     const resp = await fetch("/chat", {method: "POST", headers: {"Content-Type": "application/json"}, signal: chatCtl.signal,
-      body: JSON.stringify({meta: x.meta, history, message: text, chat_id: chatId, reference: (chainRef(r, x) || {}).id || ""})});
+      body: JSON.stringify({meta: x.meta, history, message: text, chat_id: chatId, reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
     const j = await resp.json();
     if (mine.some(m => m.cancelled)) throw new DOMException("cancel", "AbortError");
     if (!resp.ok) throw new Error(j.error || "返事を受け取れませんでした");
@@ -1824,7 +1880,7 @@ async function requestEdit(r, x, m, requestText) {
   const resp = await fetch("/edit", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({request: asked || "修正", song_title: title, meta: x.meta, audio_b64: b64, ops: otherOps, summary: m.text,
       edit_root: rootKeyOf(r, x), edit_parent: keyOf(r, x), new_title: titleOp ? titleOp.title.trim() : "",
-      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), reference: (chainRef(r, x) || {}).id || ""})});
+      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
   const j = await resp.json();
   if (!resp.ok) { toast(j.error, {error: true}); return; }
   x.chat = x.chat || [];

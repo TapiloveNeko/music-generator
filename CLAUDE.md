@@ -52,3 +52,4 @@
 - 生成中の画面の経過（2026-12-02）: worker/yue2_job.py の progress(text, case, kind) が「【経過】{JSON}」の行を書き、worker/modal_yue2.py がその行だけをすぐ流し、app/server.py の progress_lines が client.log から読んで state["progress"] に入れ、index.html の renderProgress が案ごとにまとめて出す（案数が 2 以上のときだけ太字の「N案目」。1 回目は「（1回目）」を付けない。「作成中…」はその案の一番新しい行のときだけ）。経過を足すときは progress() を使う。
 - 案数が 2 以上のときは、案ごとに Modal の GPU を 1 台ずつ使って同時に作る（2026-12-02 ユーザーの指示。worker/modal_yue2.py の split_cases・merge。yue2_job.py は case_index・case_total を受け取り、曲の名前を songN_tryM にする）。作り直しはそれぞれの GPU の中で行う。
 - 相談の欄でも参考曲を選べる（2026-12-03）。画面の chainRef が曲のまとまりごとの参考曲を決め、/chat と /edit に reference で渡す。server.py の reference_meta が分析（同じ曲は使い回し）して、相談の Claude には分析の文章、作り直しには音域の目標（range_target）を渡す。選んだ参考曲は、画面を読み込み直しても残る。
+- 参考曲が曲の一部のとき（2026-12-04 ユーザーの指示）: アプリは区切りの名前を勝手に決めない。worker/ref_analyze.py の is_full_song（1 分半以上で、サビとサビ以外の歌の区切りが両方ある）で曲全体か見分け、一部なら画面で「曲のどの部分ですか？」と聞く（作る画面・相談の欄の両方）。答えた部分だけを、その参考曲の音域の目標にする（part_target）。Claude には「一部なので構成は合わせない」と伝える。
