@@ -118,6 +118,10 @@
   .ref-part .q { margin-bottom: .6rem; }
   .ref-part .opts { display: flex; gap: .8rem; flex-wrap: wrap; }
   .ref-part .opts button.on { background: #8e44ad; border-color: #8e44ad; color: #fff; }
+  /* 参考曲についての誤りは、すぐ上の参考曲の欄にくっつけ、下の「文章で直す」「選んで直す」とは間をあける（2026-12-04 ユーザー） */
+  #chatRefPart:has(+ #chatRefErr:not([hidden])) { margin-bottom: 0 !important; }
+  #chatRefErr { margin-top: .4rem; margin-bottom: 2rem !important; }
+  .ref-row:has(+ #chatRefPart[hidden] + #chatRefErr:not([hidden])) { margin-bottom: 0 !important; }
   #detail .prog-time { margin-top: 4rem; }   /* 案ごとの経過と経過時間の間を広めにあける（2026-12-02 ユーザー） */   /* 「Modal で作曲中…」の下を広めにあける（2026-12-02 ユーザー） */
   #detail .prog { display: inline-block; text-align: left; }   /* 経過のかたまりは真ん中に置き、中の行は左をそろえる */
   @keyframes pulse { 50% { opacity: .5; } }
