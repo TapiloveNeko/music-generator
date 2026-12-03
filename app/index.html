@@ -1871,6 +1871,13 @@ async function requestEdit(r, x, m, requestText) {
     return;
   }
   if (status.running) { toast("前の生成・修正がまだ終わっていません", {error: true}); return; }
+  // 参考曲が曲の一部で、どの部分かをまだ答えていなければ、作り直さずに止める（2026-12-04: 答える前に押すと、参考曲の高さを使わずに作り直していた）
+  const cref = chainRef(r, x);
+  if (cref && cref.full !== true && !cref.part) {
+    toast(cref.full === false ? "参考曲が曲のどの部分かを、参考曲の欄で選んでから作り直してください" : "参考曲を調べています。終わってから作り直してください", {error: true});
+    const box = $("chatRefPart"); if (box) box.scrollIntoView({behavior: "smooth", block: "center"});
+    return;
+  }
   const blob = await dbGetAudio(`${r.id}/${x.name}`);
   if (!blob) { toast("この曲の音声データがありません", {error: true}); return; }
   const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
