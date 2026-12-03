@@ -64,6 +64,16 @@ def fail_why(judge_fail=None, entry_check=None):
 
 
 CUR_CASE = None   # 今作っている案の番号（generate が入れる。下の関数の経過を、その案の所にまとめるため）
+ATT = {}          # 案ごとの「何回目」の数（楽譜を書き直した回も 1 回と数える。画面の「N回目：」の N。2026-12-03 ユーザー「N回目：の形だけ」）
+
+
+def next_att():
+    ATT[CUR_CASE] = ATT.get(CUR_CASE, 0) + 1
+    return ATT[CUR_CASE]
+
+
+def cur_att():
+    return ATT.get(CUR_CASE, 0) or 1
 
 
 def progress(text, case=None, kind="line"):
@@ -191,6 +201,7 @@ def _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, rng, ti
     targets, floor = rng["targets"], rng.get("floor")
     for k in range(RANGE_TRIES):
         if k:
+            progress(composing(next_att()), kind="start")
             abc, plan = _write_score(p, req, head, seed + k)
         try:
             rep = abc_edit.range_report(abc, targets)
@@ -206,9 +217,11 @@ def _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, rng, ti
         if bad:
             r0 = max(bad, key=lambda r: max(abs(c - r["参考の中心"]) for c in r["中心"]))
             d = max((c - r0["参考の中心"] for c in r0["中心"]), key=abs)
-            progress(f"楽譜の音域が参考曲より{abs(d):.0f}半音{'高い' if d > 0 else '低い'}ため、楽譜を書き直し中…（{k + 2}回目）" if k + 1 < RANGE_TRIES else
-                     f"楽譜の音域が参考曲より{abs(d):.0f}半音{'高い' if d > 0 else '低い'}")
+            progress(f"{cur_att()}回目：{NAME_JA_RANGE.get(r0['区切り'], r0['区切り'])}の音域が参考曲より{abs(d):.0f}半音{'高い' if d > 0 else '低い'}ため失敗")
     raise RangeMismatch(f"参考曲の音域に合う楽譜を {RANGE_TRIES} 回書かせても書けませんでした")
+
+
+NAME_JA_RANGE = {"intro": "イントロ", "verse": "Aメロ", "pre-chorus": "Bメロ", "chorus": "サビ", "bridge": "Cメロ", "outro": "アウトロ"}
 
 
 class RangeMismatch(Exception):
@@ -804,8 +817,9 @@ def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, spe
             st_log.append({"区切り": idx, "回": t_, "合った": ok_, "確かめた回数": n_chk, "言葉": r0.get("言葉"), "秒": r0.get("秒"), "高さ": r0.get("高さ"),
                            "拍": r0.get("拍"), "かかった秒": round(time.time() - t0)})
             log(f"途中の確かめ（区切り {idx}・{t_} 回目）:", json.dumps(st_log[-1], ensure_ascii=False))
-            progress(f"歌い出しの確かめ{try_label(t_)}：「{r0.get('言葉') or '-'}」が {r0.get('高さ') or '-'}・{r0.get('拍') or '-'} → "
-                     + ("合っていたので続きを作成中…" if ok_ else "外れたため、その手前から作り直し中…"))
+            if not ok_:   # 外れた回だけ「N回目：〜ため失敗」を書き、その手前からの作り直しを次の回として数える
+                progress(f"{cur_att()}回目：歌い出し「{r0.get('言葉') or '-'}」が {r0.get('高さ') or '-'}・{r0.get('拍') or '-'}のため失敗")
+                progress(composing(next_att()), kind="start")
             if ok_:
                 kept = toks
                 break
@@ -1692,8 +1706,9 @@ def generate(job):
         case = no if total > 1 else None
         global CUR_CASE
         CUR_CASE = case
-        if total > 1 or tries[i] > 1:   # 1 案の 1 回目は、上に「Modal で作曲中…」と出ているので書かない（2026-12-02 ユーザー）
-            progress(composing(tries[i]), case, "start")
+        n_ = next_att()
+        if total > 1 or n_ > 1:   # 1 案の 1 回目は、上に「Modal で作曲中…」と出ているので書かない（2026-12-02 ユーザー）
+            progress(composing(n_), case, "start")
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,
                                        chords=job.get("chord_plan") if key and bpm and job.get("chord_forcing") else None,
@@ -1701,7 +1716,8 @@ def generate(job):
             times.pop("_sem_tokens", None); times.pop("_tok_rate", None)   # 音の記号は保存しない（修正の作り直しでだけ使う）
         except Exception as e:
             log(f"曲{no}（{tries[i]}回目）: 失敗 {str(e)[:300]}")
-            progress(f"{tries[i]}回目：失敗（{str(e)[:150]}）" + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"), case)
+            if not isinstance(e, RangeMismatch):   # 音域で落ちた回は、その場で「N回目：…ため失敗」を書いてある
+                progress(f"{cur_att()}回目：失敗（{str(e)[:150]}）", case)
             if isinstance(e, RangeMismatch):
                 range_fail += 1
             gc.collect(); torch.cuda.empty_cache()
@@ -1723,10 +1739,10 @@ def generate(job):
         log(f"曲{no}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
         if ok and total > 1:
             # 案数が 2 以上のときだけ、どの案ができたかを書く（ほかの案はまだ作っているため。1 案だけなら曲がそのまま画面に出るので書かない）
-            progress(f"{tries[i]}回目：完成", case)
+            progress(f"{cur_att()}回目：完成", case)
         if not ok:   # 合格した曲はそのまま画面に出るので、1 案だけのときは経過に書かない（2026-12-02 ユーザー）
-            progress(f"{tries[i]}回目：{fail_why(res.get('judge_fail'))}のため失敗"
-                     + ("" if tries[i] < tries_max else f"。{tries_max}回作ってもだめだったので、この曲は届きません"), case)
+            progress(f"{cur_att()}回目：{fail_why(res.get('judge_fail'))}のため失敗"
+                     , case)
         if not ok and tries[i] < tries_max:
             queue.append(i)
     json.dump(results, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1)
@@ -1923,8 +1939,9 @@ def edit(job):
     for attempt in range(1, tries + 1):
         if remaining() < EST:
             break
-        if attempt > 1:   # 1 回目は、上に「Modal で作曲中…」と出ているので書かない
-            progress(composing(attempt), kind="start")
+        n_ = next_att()
+        if n_ > 1:   # 1 回目は、上に「Modal で作曲中…」と出ているので書かない
+            progress(composing(n_), kind="start")
         if carry is not None:
             abc, carry = carry, None
             log(f"修正 {attempt}回目: 歌い始めの言葉が乗った音を指定の高さに直した楽譜で、音にし直します")
@@ -1961,12 +1978,11 @@ def edit(job):
                                   f"「{last.get('言葉') or '-'}」高さ {last.get('高さ') or '-'}"
                                   + (f"（指定 {librosa_note(want_['pitch'])}）" if want_.get("pitch") is not None else "")
                                   + (f"・{last.get('拍') or '-'}（指定 {'表拍' if want_.get('beat') == 'on' else '裏拍'}）" if want_.get("beat") else "")))
-            log(result["reason"])
-            progress(result["reason"])
+            log(result["reason"])   # 最後の理由は、失敗の画面に出る
             break
         except RangeMismatch as e:
             log(f"修正 {attempt}回目: {e}")
-            progress(f"{attempt}回目：失敗（{str(e)[:150]}）")
+            pass   # 音域で落ちた回は、その場で「N回目：…ため失敗」を書いてある
             seed = random.randrange(2 ** 31)
             result.update(ok=False, reason="参考曲の歌の高さに合うメロディを作れませんでした")
             continue
@@ -2052,7 +2068,7 @@ def edit(job):
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         log(f"修正 {attempt}回目 {'合格' if ok else '不合格'}: {res} {times}")
         if not ok:
-            progress(f"{attempt}回目：{fail_why(res.get('judge_fail'), meta.get('entry_check'))}のため失敗")
+            progress(f"{cur_att()}回目：{fail_why(res.get('judge_fail'), meta.get('entry_check'))}のため失敗")
         result.update(ok=ok, name=name)
         if ok:
             result.pop("reason", None)
