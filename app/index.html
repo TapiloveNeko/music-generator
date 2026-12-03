@@ -1092,6 +1092,14 @@ function sectionHtml(r, x, i, latest) {
       <div class="lyrics" id="lyr-${i}"></div><div class="hint" id="note-${i}"></div></div>` : ""}
     ${canEdit ? `<div class="panel">
       <h2 id="chatTitle">この曲を ${esc(aiName)} と相談して直す</h2>
+      <!-- 参考曲は「文章で直す」「選んで直す」の両方に効く（2026-12-03 ユーザー） -->
+      <div class="ref-row" style="margin-bottom:1rem">
+        <span class="hint" style="margin:0">参考曲</span>
+        <label class="btn-sub" for="chatRefFile" id="chatRefPick">ファイルを選ぶ</label>
+        <input type="file" id="chatRefFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
+        <span id="chatRefName" class="ref-name"></span>
+        <button type="button" class="btn-sub" id="chatRefClear" hidden>取り消す</button>
+      </div>
       <div class="tabs"><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
       <div id="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
@@ -1106,13 +1114,6 @@ function sectionHtml(r, x, i, latest) {
         <div class="hint">選んだ区切りのボーカルのメロディーを、YuE2 に新しく書き直させます。「高くする」「低くする」は、今より高め・低めの位置で書き直させます（反対の内容なので、どちらか一方だけ選べます。最初は「高くする」に付いています。「すべてにチェックする」でも「高くする」に付きます）。高さの指定がなければ、参考曲の高さ（参考曲がない曲は今の高さ）に合わせます。同じメロディーだった区切り（1番と2番のAメロなど）を一緒に選ぶと、同じ新しいメロディーにそろえます。ほかの部分はそのまま残し、変えた部分だけを元の曲に差し替えます（目安: 約5〜10分）。条件に合うメロディーが書けなかったときは、曲にせずにお知らせします。</div>
       </div>
       <div id="tabChat">
-      <div class="ref-row" style="margin-bottom:1rem">
-        <span class="hint" style="margin:0">参考曲</span>
-        <label class="btn-sub" for="chatRefFile" id="chatRefPick">ファイルを選ぶ</label>
-        <input type="file" id="chatRefFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
-        <span id="chatRefName" class="ref-name"></span>
-        <button type="button" class="btn-sub" id="chatRefClear" hidden>取り消す</button>
-      </div>
       <div class="chat" id="chat"></div>
       <div class="chat-row">
         <textarea id="chatIn" rows="2" placeholder="2番のサビの歌詞をもっと勢いのある感じにして"></textarea>
