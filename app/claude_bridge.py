@@ -517,7 +517,7 @@ def chat(meta, sections, history, message, dev=None):
 - 曲調の指示: {meta.get('style')}
 - 区切り（番号: 名前・何回目・時間・音域）:
 {sec}
-- 参考曲の歌の高さ（区切りごとの中心）: {ref_range(meta)}
+- 参考曲の歌の高さ（区切りごとの中心）: {ref_range(meta)}{chr(10) + "- 参考曲の分析（相談の欄で選んだ参考曲。ユーザーが「参考曲のように」と言ったら、これを見て直し方を決める）:" + chr(10) + meta["reference_summary"] if meta.get("reference_summary") else ""}
 - 曲の歌い始め（歌詞のある最初の区切りの最初の音）: {song_first(meta)}（「歌い出し」「最初の入り」と言われたら、この区切りの rewrite の pin と beat で指定する）
 - 区切りごとの音の一覧（番号:高さ「その音で歌い始める言葉」。言葉がないのは、前の言葉を伸ばしている音）:
 {note_list(meta)}

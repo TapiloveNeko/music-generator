@@ -1010,6 +1010,7 @@ async function renderSong(runId, name) {
     { const ta = $("chatIn"); const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; }; ta.addEventListener("input", grow); }
     $("chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(last.run, last.x); } };
     setupManual(last.run, last.x);
+    setupChatRef(last.run, last.x);
   }
   // 開いたときは、一番新しい曲の頭から（プレーヤーと歌詞を出し終わると上のセクションが伸びるので、最後にもう一度合わせる）
   const atChat = !!window._openAtChat; window._openAtChat = false;
@@ -1105,12 +1106,19 @@ function sectionHtml(r, x, i, latest) {
         <div class="hint">選んだ区切りのボーカルのメロディーを、YuE2 に新しく書き直させます。「高くする」「低くする」は、今より高め・低めの位置で書き直させます（反対の内容なので、どちらか一方だけ選べます。最初は「高くする」に付いています。「すべてにチェックする」でも「高くする」に付きます）。高さの指定がなければ、参考曲の高さ（参考曲がない曲は今の高さ）に合わせます。同じメロディーだった区切り（1番と2番のAメロなど）を一緒に選ぶと、同じ新しいメロディーにそろえます。ほかの部分はそのまま残し、変えた部分だけを元の曲に差し替えます（目安: 約5〜10分）。条件に合うメロディーが書けなかったときは、曲にせずにお知らせします。</div>
       </div>
       <div id="tabChat">
+      <div class="ref-row" style="margin-bottom:1rem">
+        <span class="hint" style="margin:0">参考曲</span>
+        <label class="btn-sub" for="chatRefFile" id="chatRefPick">ファイルを選ぶ</label>
+        <input type="file" id="chatRefFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
+        <span id="chatRefName" class="ref-name"></span>
+        <button type="button" class="btn-sub" id="chatRefClear" hidden>取り消す</button>
+      </div>
       <div class="chat" id="chat"></div>
       <div class="chat-row">
         <textarea id="chatIn" rows="2" placeholder="2番のサビの歌詞をもっと勢いのある感じにして"></textarea>
         <button class="btn-sub" id="chatSend" type="button">送る</button>
       </div>
-      <div class="hint">メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。</div>
+      <div class="hint">メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、Claude がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。</div>
       </div>
     </div>` : ""}
     ${!canEdit && (x.chat || []).some(m => m.text && !m.started) ? `<div class="panel"><h2>この曲で相談した内容</h2>
@@ -1604,6 +1612,41 @@ function oldSplit(text) {
   }
   return {text: head, details, tail};
 }
+// ---------- 相談の欄の参考曲（2026-12-03 ユーザー「修正の画面でも参考曲を選べるように」） ----------
+// 曲のまとまり（最初の曲と、そこから直した曲）ごとに 1 つ。後から選んだ曲が優先。選んでいなければ、最初に作ったときの参考曲
+function chainRef(r, x) {
+  let ref = null;
+  for (const v of groupOf(rootKeyOf(r, x))) {
+    if (v.x.chatRef !== undefined) ref = v.x.chatRef;   // null = 取り消した
+    else if (ref === null && !isEdit(v.run) && (v.run.settings.form || {}).reference)
+      ref = {id: v.run.settings.form.reference, name: v.run.settings.form.reference_name || v.run.settings.form.reference};
+    if (v.x === x) break;
+  }
+  return ref;
+}
+function setupChatRef(r, x) {
+  const show = () => {
+    const ref = chainRef(r, x);
+    $("chatRefName").textContent = ref ? ref.name : "";
+    $("chatRefClear").hidden = !ref; $("chatRefPick").hidden = !!ref;
+  };
+  show();
+  $("chatRefFile").onchange = async () => {
+    const f = $("chatRefFile").files[0];
+    if (!f) return;
+    $("chatRefPick").hidden = true; $("chatRefName").textContent = f.name + "（アップロード中…）";
+    try {
+      const resp = await fetch("/reference", {method: "POST", headers: {"X-Filename": encodeURIComponent(f.name)}, body: f});
+      const j = await resp.json();
+      if (!resp.ok) throw new Error(j.error || "アップロードできませんでした");
+      x.chatRef = {id: j.reference, name: f.name};
+      await dbPutRun(r);
+    } catch (e) { toast(e.message, {error: true}); }
+    $("chatRefFile").value = ""; show();
+  };
+  $("chatRefClear").onclick = async () => { x.chatRef = null; await dbPutRun(r); show(); };
+}
+
 async function sendChat(r, x) {
   const text = $("chatIn").value.trim();
   if (!text) return;
@@ -1659,7 +1702,7 @@ async function runChat(r, x) {
   let goEdit = null, restartAfter = false;
   try {
     const resp = await fetch("/chat", {method: "POST", headers: {"Content-Type": "application/json"}, signal: chatCtl.signal,
-      body: JSON.stringify({meta: x.meta, history, message: text, chat_id: chatId})});
+      body: JSON.stringify({meta: x.meta, history, message: text, chat_id: chatId, reference: (chainRef(r, x) || {}).id || ""})});
     const j = await resp.json();
     if (mine.some(m => m.cancelled)) throw new DOMException("cancel", "AbortError");
     if (!resp.ok) throw new Error(j.error || "返事を受け取れませんでした");
@@ -1780,7 +1823,7 @@ async function requestEdit(r, x, m, requestText) {
   const resp = await fetch("/edit", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({request: asked || "修正", song_title: title, meta: x.meta, audio_b64: b64, ops: otherOps, summary: m.text,
       edit_root: rootKeyOf(r, x), edit_parent: keyOf(r, x), new_title: titleOp ? titleOp.title.trim() : "",
-      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale()})});
+      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), reference: (chainRef(r, x) || {}).id || ""})});
   const j = await resp.json();
   if (!resp.ok) { toast(j.error, {error: true}); return; }
   x.chat = x.chat || [];

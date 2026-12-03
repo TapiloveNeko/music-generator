@@ -345,6 +345,16 @@ def progress_lines(path):
     return out
 
 
+def reference_meta(ref, bpm):
+    """相談の欄で選んだ参考曲を分析して (音域の目標, Claude に渡す分析の文章) を返す。同じ曲は 2 回目から保存した分析を使う。
+    （2026-12-03 ユーザー「修正の画面でも参考曲を選べるように」）"""
+    if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]+", ref or "") or not os.path.exists(os.path.join(REF_UPLOADS, ref)):
+        raise ValueError("参考曲が見つかりません。もう一度選んでください")
+    import ref_analyze
+    ana, summary = analyze_reference(os.path.join(REF_UPLOADS, ref), bpm)
+    return ref_analyze.range_target(ana), summary
+
+
 def run_job(job, folder, resume=False):
     """Modal で動かして、終わるまで待って、曲を取り込む（別スレッドで動く）
     Modal とのやり取りは別のプロセス（worker/modal_yue2.py）が行う。アプリを閉じても、そのプロセスは動き続け、
@@ -670,6 +680,7 @@ class ChatForm(BaseModel):
     history: list = []     # これまでの会話 [{"role": "user"|"assistant", "text": ...}]
     message: str
     chat_id: str = ""      # 画面の「キャンセル」で止めるための印
+    reference: str = ""    # 相談の欄で選んだ参考曲の番号（/reference の返事。なければ空）
 
 
 class AlignForm(BaseModel):
@@ -690,6 +701,7 @@ class EditForm(BaseModel):
     new_title: str = ""    # 相談でタイトルも変えたときの、新しいタイトル
     summarized: bool = False   # request が、これまでの指示を Claude が要約したものか
     cfg_scale: float | None = None   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20）。なければ元の曲と同じ強さ
+    reference: str = ""    # 相談の欄で選んだ参考曲の番号。あれば、その参考曲の音域で書き直しを確かめる
 
 
 def error(code, msg):
@@ -867,6 +879,12 @@ def chat(body: ChatForm):
         return error(400, "メッセージが空です")
     if not meta.get("abc") or not meta.get("lyrics"):
         return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
+    if form.get("reference"):
+        try:
+            rt, summary = reference_meta(form["reference"], meta.get("bpm"))
+            meta = dict(meta, range_target=rt or meta.get("range_target"), reference_summary=summary)
+        except Exception as e:  # noqa: BLE001
+            return error(400, f"参考曲を分析できませんでした: {e}")
     claude_bridge.CANCEL.key = form.get("chat_id") or None
     dev = claude_bridge.dev_enabled() and not state.get("running")   # 曲を作っている間は、ソースコードを直させない（途中で起動し直さないため）
     if dev:
@@ -1216,6 +1234,14 @@ def edit(body: EditForm):
     if meta.get("lyric_timing"):   # 差し替える範囲の端を、元の曲の歌の切れ目に合わせるのに使う
         json.dump(meta["lyric_timing"], open(os.path.join(folder, "orig_timing.json"), "w"), ensure_ascii=False)
     meta = fill_ref_rates(meta)
+    if form.get("reference"):   # 相談の欄で選んだ参考曲の音域で、書き直しを確かめる
+        try:
+            rt, _ = reference_meta(form["reference"], meta.get("bpm"))
+            if rt:
+                meta = dict(meta, range_target=rt)
+        except Exception as e:  # noqa: BLE001
+            shutil.rmtree(folder, ignore_errors=True)
+            return error(400, f"参考曲を分析できませんでした: {e}")
     keep = {k: meta.get(k) for k in ("abc", "style", "lyrics", "seed", "key", "scale", "bpm", "description", "cfg_scale", "range_target")}
     if form["cfg_scale"] is not None:
         keep["cfg_scale"] = max(0.0, min(20.0, round(float(form["cfg_scale"]), 1)))   # 設定の「YuE2 への指示の強さ」を、修正にも使う
