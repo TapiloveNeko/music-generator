@@ -386,6 +386,7 @@
         <p id="phase" class="text-[1.4rem] md:text-[1.8rem] font-light m-0 mb-4 md:mb-6 animate-pulse px-4"></p>
         <div id="detail"></div>
         <button id="cancelBtn" type="button" class="mx-auto mt-4 md:mt-6 rounded-[10px] border border-white/30 bg-white/5 px-8 py-3 text-[1.4rem] md:text-[1.5rem] text-white cursor-pointer transition-colors duration-200 md:hover:bg-white/15">キャンセル</button>
+        <div class="field-err" id="cancelErr" hidden style="text-align:center"></div>
       </div>
     </section>
 
@@ -564,7 +565,7 @@ $("refFile").onchange = () => {
       saveRef(j.reference, f.name);
       checkRef();
     })
-    .catch(e => { toast(e.message, {error: true}); $("refName").textContent = ""; $("refFile").value = ""; $("refPick").hidden = false; })
+    .catch(e => { fieldErr("refErr", e.message); $("refName").textContent = ""; $("refFile").value = ""; $("refPick").hidden = false; })
     .finally(() => { refUploading = null; });
 };
 $("refClear").onclick = () => {
@@ -768,7 +769,7 @@ async function cancelJob() {
   if (!status.running) return;
   if (!window.confirm("曲の生成をキャンセルしますか？\n（途中までの処理は破棄されます）")) return;
   const r = await fetch("/cancel", {method: "POST"});
-  if (!r.ok) { toast((await r.json()).error, {error: true}); return; }
+  if (!r.ok) { const e_ = $("cancelErr"); e_.textContent = (await r.json()).error || "キャンセルできませんでした"; e_.hidden = false; return; }
   status = {...status, phase: "キャンセルしています"};
   show("form");
   poll();
@@ -1147,6 +1148,7 @@ function sectionHtml(r, x, i, latest) {
         <button type="button" class="btn-sub" id="chatRefClear" hidden>取り消す</button>
       </div>
       <div class="ref-part" id="chatRefPart" hidden style="margin-bottom:1rem"></div>
+      <div class="field-err" id="chatRefErr" hidden style="margin-bottom:1rem"></div>
       <div class="tabs"><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
       <div id="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
@@ -1166,6 +1168,7 @@ function sectionHtml(r, x, i, latest) {
         <textarea id="chatIn" rows="2" placeholder="2番のサビの歌詞をもっと勢いのある感じにして"></textarea>
         <button class="btn-sub" id="chatSend" type="button">送る</button>
       </div>
+      <div class="field-err" id="chatErr" hidden></div>
       <div class="hint">メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、Claude がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。</div>
       </div>
     </div>` : ""}
@@ -1680,11 +1683,11 @@ function setupChatRef(r, x) {
     $("chatRefClear").hidden = !ref; $("chatRefPick").hidden = !!ref;
     // 曲の一部の参考曲なら、どの部分かを聞く（選んだ部分だけ、その音域で書き直しを確かめる）
     renderPartAsk($("chatRefPart"), !ref ? null : ref.full === undefined || ref.full === null ? {state: "checking"} : ref.full ? {state: "full"} : {state: "part", part: ref.part},
-      async p => { x.chatRef = Object.assign({}, chainRef(r, x), {part: p}); await dbPutRun(r); show(); });
+      async p => { x.chatRef = Object.assign({}, chainRef(r, x), {part: p}); await dbPutRun(r); editErr(""); show(); });
     if (ref && (ref.full === undefined || ref.full === null) && !show.busy) {
       show.busy = true;
       refInfo(ref.id).then(async full => { x.chatRef = Object.assign({}, chainRef(r, x), {full}); await dbPutRun(r); })
-        .catch(e => toast(e.message, {error: true})).finally(() => { show.busy = false; if ($("chatRefPart")) show(); });
+        .catch(e => editErr(e.message, "chatRefErr")).finally(() => { show.busy = false; if ($("chatRefPart")) show(); });
     }
   };
   show();
@@ -1698,10 +1701,19 @@ function setupChatRef(r, x) {
       if (!resp.ok) throw new Error(j.error || "アップロードできませんでした");
       x.chatRef = {id: j.reference, name: f.name, full: null, part: ""};
       await dbPutRun(r);
-    } catch (e) { toast(e.message, {error: true}); }
+    } catch (e) { editErr(e.message, "chatRefErr"); }
     $("chatRefFile").value = ""; show();
   };
   $("chatRefClear").onclick = async () => { x.chatRef = null; await dbPutRun(r); show(); };
+}
+
+// 作り直しを始められなかった理由は、ポップアップではなく、その場所に赤字で出す（2026-12-04 ユーザー「エラーはその箇所に直接」）
+function editErr(msg, where) {
+  for (const id of ["chatErr", "chatRefErr"]) { const el = $(id); if (el) { el.textContent = ""; el.hidden = true; } }
+  if (!msg) return;
+  const id = where || "chatErr";
+  const el = $(id); if (el) { el.textContent = msg; el.hidden = false; el.scrollIntoView({behavior: "smooth", block: "center"}); }
+  const mm = $("mMsg"); if (mm && !$("tabManual").hidden) mm.textContent = msg;   // 「選んで直す」を開いているときは、そちらの欄にも出す
 }
 
 async function sendChat(r, x) {
@@ -1833,7 +1845,7 @@ async function setupManual(r, x) {
     $("mWhere").innerHTML = `<span class="hint">区切りを読み込めませんでした: ${esc(e.message)}</span>`;
   }
   $("mSend").onclick = async () => {
-    if (status.running) { toast("前の生成・修正がまだ終わっていません", {error: true}); return; }
+    if (status.running) { $("mMsg").textContent = "前の生成・修正がまだ終わっていません"; return; }
     const vals = id => [...$(id).querySelectorAll("input[type=checkbox]:checked")].map(c => c.value);
     const how = vals("mHow");
     const body = {meta: x.meta, sections: vals("mWhere").map(Number), what: ["vocal"],
@@ -1870,16 +1882,16 @@ async function requestEdit(r, x, m, requestText) {
     if (view === "song") renderSong(current.runId, current.name);
     return;
   }
-  if (status.running) { toast("前の生成・修正がまだ終わっていません", {error: true}); return; }
+  editErr("");
+  if (status.running) { editErr("前の生成・修正がまだ終わっていません"); return; }
   // 参考曲が曲の一部で、どの部分かをまだ答えていなければ、作り直さずに止める（2026-12-04: 答える前に押すと、参考曲の高さを使わずに作り直していた）
   const cref = chainRef(r, x);
   if (cref && cref.full !== true && !cref.part) {
-    toast(cref.full === false ? "参考曲が曲のどの部分かを、参考曲の欄で選んでから作り直してください" : "参考曲を調べています。終わってから作り直してください", {error: true});
-    const box = $("chatRefPart"); if (box) box.scrollIntoView({behavior: "smooth", block: "center"});
+    editErr(cref.full === false ? "参考曲が曲のどの部分かを、上で選んでから作り直してください" : "参考曲を調べています。終わってから作り直してください", "chatRefErr");
     return;
   }
   const blob = await dbGetAudio(`${r.id}/${x.name}`);
-  if (!blob) { toast("この曲の音声データがありません", {error: true}); return; }
+  if (!blob) { editErr("この曲の音声データがありません"); return; }
   const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
   const title = baseTitle(r, x) || "無題";   // 修正版は、元の曲のタイトルを引き継ぐ
   // 画面の「修正の指示」には、これまでの指示を Claude が要約したものを出す（なければ、前のように最後の 3 回分の発言）
@@ -1889,7 +1901,7 @@ async function requestEdit(r, x, m, requestText) {
       edit_root: rootKeyOf(r, x), edit_parent: keyOf(r, x), new_title: titleOp ? titleOp.title.trim() : "",
       summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
   const j = await resp.json();
-  if (!resp.ok) { toast(j.error, {error: true}); return; }
+  if (!resp.ok) { editErr(j.error || "作り直しを始められませんでした"); return; }
   x.chat = x.chat || [];
   x.chat.push({role: "assistant", started: true, text: ""});   // 作り直しを始めた印（画面には出さない。失敗したときだけ理由に置き換える）
   editFrom = {r, x};   // 失敗したとき、この曲の画面に戻して会話に理由を残す
@@ -1924,7 +1936,10 @@ async function downloadVideo(btn, blob, timing, fileTitle, title) {
     document.body.appendChild(a); a.click(); a.remove();
     toast("動画を保存しました");
   } catch (e) {
-    toast("動画を作れませんでした: " + e.message, {error: true});
+    // 動画を作れなかった理由は、ボタンのすぐ後ろに赤字で出す
+    let er = btn.nextElementSibling;
+    if (!er || !er.classList.contains("field-err")) { er = document.createElement("div"); er.className = "field-err"; btn.after(er); }
+    er.textContent = "動画を作れませんでした: " + e.message; er.hidden = false;
   } finally {
     btn.disabled = false; btn.textContent = label;
   }
