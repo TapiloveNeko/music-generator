@@ -768,6 +768,7 @@ async function poll() {
 async function cancelJob() {
   if (!status.running) return;
   if (!window.confirm("曲の生成をキャンセルしますか？\n（途中までの処理は破棄されます）")) return;
+  $("cancelErr").hidden = true;
   const r = await fetch("/cancel", {method: "POST"});
   if (!r.ok) { const e_ = $("cancelErr"); e_.textContent = (await r.json()).error || "キャンセルできませんでした"; e_.hidden = false; return; }
   status = {...status, phase: "キャンセルしています"};
@@ -1720,6 +1721,7 @@ function editErr(msg, where) {
 async function sendChat(r, x) {
   const text = $("chatIn").value.trim();
   if (!text) return;
+  editErr("");   // 新しく送ったら、前の誤りの表示は消す
   $("chatIn").value = ""; $("chatIn").style.height = "";
   if (chatBusy) {
     // 考え中でも送れる（Claude Code と同じ）。今の返事が終わったら、まとめて送る
