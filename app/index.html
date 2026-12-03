@@ -555,13 +555,23 @@ $("refFile").onchange = () => {
       refId = j.reference;
       $("refName").textContent = f.name;
       $("refClear").hidden = false;
+      saveRef(j.reference, f.name);
     })
     .catch(e => { toast(e.message, {error: true}); $("refName").textContent = ""; $("refFile").value = ""; $("refPick").hidden = false; })
     .finally(() => { refUploading = null; });
 };
 $("refClear").onclick = () => {
   refId = ""; $("refFile").value = ""; $("refName").textContent = ""; $("refClear").hidden = true; $("refPick").hidden = false;
+  saveRef("", "");
 };
+// 選んだ参考曲を、画面を読み込み直しても残す（2026-12-03: 読み込み直すと参考曲を忘れ、画面では選んでいるつもりのまま参考曲なしで作っていた）。
+// ファイルはサーバー（app/_refs/uploads）に残っているので、番号と名前だけをブラウザに覚えておく
+const REF_KEY = "music-gen:reference";
+function saveRef(id, name) { try { id ? localStorage.setItem(REF_KEY, JSON.stringify({id, name})) : localStorage.removeItem(REF_KEY); } catch (e) {} }
+try {
+  const v = JSON.parse(localStorage.getItem(REF_KEY) || "null");
+  if (v && v.id) { refId = v.id; $("refName").textContent = v.name || v.id; $("refClear").hidden = false; $("refPick").hidden = true; }
+} catch (e) {}
 
 // 入力の誤りを、欄の下に赤字で出す（id: promptErr / lyricsErr / goErr）。書き直したら消す
 function fieldErr(id, msg, input) {
@@ -587,7 +597,7 @@ $("go").onclick = async () => {
     auto_lyrics: $("lyrics_mode").value === "auto",
     n_songs: +$("n_songs").value,
     cfg_scale: cfgScale(),
-    reference: refId, reference_name: refId && f ? f.name : "",
+    reference: refId, reference_name: refId ? (f ? f.name : $("refName").textContent) : "",
   };
   const r = await fetch("/generate", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   const j = await r.json();
