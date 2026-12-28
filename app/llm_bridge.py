@@ -1,6 +1,6 @@
 """API キーで呼び出す言語 AI（Gemini・ChatGPT・OpenRouter・Claude など）
 
-- 使う AI は画面では選ばない。替えるときは save(キー) を呼ぶ（app/llm_key.json ができる）。消すと Claude（この Mac の Claude Code）に戻る
+- 画面で選べるのは Claude / ChatGPT / Gemini（ai_choice.py）。ここは、それ以外の AI のキーを app/llm_key.json に置いたとき（save(キー)）に使う
 - API キーの形から、どの AI のキーかを判定し、呼び出し先を決める
   sk-or- → OpenRouter / sk-ant- → Claude（Anthropic）/ AIza → Gemini（Google）/ そのほかの sk- → ChatGPT（OpenAI）
   形で分からないキーは、呼び出し先のアドレス（OpenAI と同じ呼び出し方のもの）も渡す

@@ -62,6 +62,13 @@ YuE2 が作れるのは、メロディ・伴奏・歌声だけです。**歌詞�
 
 Claude は、この Mac の Claude Code（Pro プランでログイン済み）をアプリから呼び出して使います。API キーは使わないので、API の料金はかかりません。使った分は Pro プランの使用量の上限から引かれます（公式の説明: [Use the Claude Agent SDK with your Claude plan](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)）。
 
+右上の設定の「相談する AI」で、ChatGPT か Gemini にも切り替えられます。
+
+- **ChatGPT**: この Mac の Codex（ChatGPT にログインしたもの）から呼び出します。ChatGPT のプランの Codex の枠を使い、API の料金はかかりません
+- **Gemini**: Google AI Studio で発行した API キーを設定に入れて使います。無料枠で動き、送った内容は Google の製品の改善に使われることがあります。キーはこの Mac の中（app/gemini_key.json）にだけ置きます
+
+上限に達したときは、赤字で知らせます（別の AI に勝手に切り替えません）。
+
 ## YuE2 に渡す条件
 
 YuE2 は、チャットのように話しかけて使うものではありません。決まった項目の条件を渡して実行します。公式の使い方では、条件を **JSON 形式** で書いて渡します。公式の例はこのような形です。
@@ -151,7 +158,7 @@ Modal の「Spend limit（自分で払う上限）」を **0ドル** にして�
 # 📁 フォルダ構成
 
 ```
-music-gen/
+music-generator/
 ├── 曲生成アプリ.command      # ダブルクリックで起動
 ├── README.md
 ├── app/                      # Mac 上で動く部分
@@ -216,7 +223,7 @@ AI のファイル（YuE2・Whisper・Qwen）は、Modal の保存場所（Volum
 ## 初めてのセットアップ
 
 ```bash
-cd ~/Downloads/music-gen
+cd ~/Downloads/music-generator
 
 # Python の環境を作る
 python3.11 -m venv .venv311
@@ -235,13 +242,13 @@ brew install ffmpeg
 
 ### 方法1: ダブルクリック
 
-Finder で `music-gen` を開き、**曲生成アプリ.command** をダブルクリックします。
+Finder で `music-generator` を開き、**曲生成アプリ.command** をダブルクリックします。
 ターミナルとブラウザが開き、ブラウザにアプリの画面が出ます。
 
 ### 方法2: ターミナル（VS Code のターミナルなど）
 
 ```bash
-cd ~/Downloads/music-gen
+cd ~/Downloads/music-generator
 ./.venv311/bin/python app/server.py
 ```
 

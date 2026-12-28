@@ -47,6 +47,16 @@
    ]
   },
   {
+   "title": "作り直しの案数",
+   "items": [
+    {
+     "name": "作り直すときも、案の数（1〜10）を選んで何案か同時に作る（歌・BGM の両方。相談の欄の「作る曲の案数」）",
+     "status": "untested",
+     "note": "案の数は画面で選ぶ。この会話の操作（ops）では変えられない"
+    }
+   ]
+  },
+  {
    "title": "曲を作る場所",
    "items": [
     {
@@ -157,6 +167,11 @@
     {
      "name": "歌詞付きの動画（mp4）のダウンロード",
      "status": "untested"
+    },
+    {
+     "name": "相談する AI を Claude / ChatGPT / Gemini から選ぶ",
+     "status": "untested",
+     "note": "右上の設定で選ぶ。ChatGPT と Gemini は、本物の返事でまだ試していない。アプリのプログラムを直せるのは Claude だけ"
     }
    ]
   },

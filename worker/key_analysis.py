@@ -1,9 +1,9 @@
-"""耳に近いキーの判定と、外れ音を流す範囲（曲生成アプリ music-gen の worker/keyjudge.py と同じ判定）
+"""耳に近いキーの判定と、外れ音を流す範囲（曲生成アプリ music-generator の worker/keyjudge.py と同じ判定）
 
 - judge_key(): 分離したトラックから、曲全体のキー（歌声の転調・外れ音を含む）を判定する。表記は「G♭ MINOR + G MINOR + F, B♭」。
 - range_views(): 外れ音ごとに、流す範囲（外れ音の 3 秒前〜終わって 1 秒後）と、範囲を流すときのカラオケのバーのような図のデータを作る
   （歌詞の聞き取り・歌詞を入れる機能は 2026-12-15 ユーザーの指示で取り除いた）
-kj/ の中身は music-gen/worker からの写し（直すときは両方そろえる）。Essentia の KeyExtractor は使わない
+kj/ の中身は music-generator/worker からの写し（直すときは両方そろえる）。Essentia の KeyExtractor は使わない
 （ゴールデンタイムラバーの歌声だけを C マイナーと誤判定した。新しい判定は 8 曲でユーザーの耳と一致）。
 """
 import json

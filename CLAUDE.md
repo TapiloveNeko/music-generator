@@ -1,4 +1,4 @@
-# 曲生成アプリ（music-gen）— アプリの Claude が守る決めごと
+# 曲生成アプリ（music-generator）— アプリの Claude が守る決めごと
 
 このフォルダは、ユーザーが自分で使う曲生成アプリです。アプリの画面の「アプリを直す」から頼まれたとき、あなた（アプリの Claude）はこのフォルダのソースコードを読んで直します。ここに書いたことは、これまでにユーザーから強く言われたことです。必ず守ってください。
 
@@ -39,11 +39,14 @@
 - worker/beat_fix.py: 歌い出しの拍を声を動かして直す仕組み。ユーザーの判断で使っていない（出来上がった音は書き換えない）。
 - worker/align.py: 歌詞の時間合わせ。worker/abc_*.py: 楽譜（ABC）の読み書き。
 - app/claude_bridge.py: アプリの Claude（この Mac の Claude Code）を呼び出す所。
+- app/ai_choice.py: 設定の「相談する AI」（Claude / ChatGPT / Gemini。2026-12-28 ユーザー）。claude_bridge.ask_json が選ばれた AI に渡す。ChatGPT は Mac の Codex（ChatGPT にログイン。API キー・API 料金は使わない）、Gemini は Google AI Studio のキー（app/gemini_key.json、git に入れない）の無料枠。上限に達しても、別の会社の AI に勝手に切り替えない。アプリのソースコードを直せるのは Claude を選んでいるときだけ。
 - app/orders.py: 頼んだことが YuE2 への指示文に全部入っているかを、曲を作る前に調べる（AI は使わない）。長さ・早口・ゆったり・声・楽器は決まった英語をそのまま入れさせる。長さは指示文に入ったかだけを調べ、できた曲・楽譜の長さでは落とさない（今の YuE2 は守らないため。2026-12-25 ユーザーの指示）。抜けていれば書き直させ、直らなければ曲を作らない（2026-12-25 ユーザーの指示）。
 - app/sing_speed.py: できた歌の速さ（1 秒あたりの音の数）を、歌詞の時間合わせの結果だけで区切りごとに測る。3 未満 = ゆっくり、3 以上 6 未満 = 普通、6 以上 = 早口（2026-12-25 ユーザー指定）。画面に出すだけで、作り直しはしない。測り方は README.md「歌の早口度合い」の 8 曲の表と合わせてあるので、変えるときは 8 曲で比べ直す。
 - worker/speed_frame.py: 新しく作るときに、早口・ゆったりを YuE2 に守らせる（2026-12-25 ユーザー「進めて」）。歌う速さは「歌詞の音の数 ÷ 区切りの長さ」でほぼ決まるので、歌詞の 1 行の音の数を BPM から決めて書かせ（app/claude_bridge.py の write_song）、楽譜は区切りごとに 24 通り書かせて、枠に合うものの続きだけを書かせる（worker/section_keys.py の write）。どの区切りにかけるかは app/orders.py の speed_plan。楽譜は書き換えない。1 回で守れたのは、早口 5 曲中 3 曲・ゆったり 5 曲中 4 曲（README.md）。
 - BGM（歌のない曲。2026-12-27 ユーザー「歌とBGM、画面は切り分けてほしい」）: 画面は index.html の viewBgm と kind（歌 / BGM の切り替え。曲一覧も別）、依頼は server.py の make_bgm_job・write_bgm_style（job["bgm"]）、曲調の指示は claude_bridge.py の write_bgm、作曲は worker/yue2_job.py の generate_bgm と worker/bgm_score.py。歌声用の判定（声の割合・歌声のキー）は、歌のない BGM でも声 33〜56% と誤って出るので使わない。相談での修正は BGM にはない。
+- 作り直しの案数（2026-12-28 ユーザー「作り直しの際にも作る曲の案数（最大10案まで）」。歌・BGM の両方）: 相談の欄の editN → /edit の n_songs → split_cases が案ごとに分け、merge_edit が結果をまとめ（edit_result.json の cases）、server.py の take_edit が案ごとに取り込む（曲の meta の case が案の番号）。2 案目からは乱数を変える。相談の欄は一番新しい曲に付き、ほかの案は「この案を相談して直す」で選ぶ（index.html の chatIndex）。Claude に渡す会話・参考曲は、選んだ案の元をたどった曲の分だけ（lineage）。
 - BGM の修正（2026-12-28 ユーザー「出来上がった曲をもとにAIに修正依頼する画面がない」）: 相談は claude_bridge.py の bgm_chat（操作は from / style / tempo / key / new_melody / replay / title。誤りは bgm_problems）、作り直しは worker/yue2_job.py の edit_bgm。from（ある秒から最後まで）は、曲と一緒に保存した音の記号（meta の tokens。1 秒 25 個）の手前を残して続きを書かせ、app/splice.py の join_from で元の曲の音につなぐ。音にするときは元の曲の曲調の指示と乱数（meta の synth）を使う。tokens のない BGM（2026-12-28 より前）は曲全体の作り直しだけ。楽譜の音符は書き換えない。**GPU で 1 曲直すことはまだ確かめていない**。
+- 名前（2026-12-28 ユーザー「music-generatorに名前変えて」）: フォルダは music-gen から music-generator に変えた。index.html の IndexedDB 名「music-gen」と localStorage の鍵「music-gen:…」、Modal の Volume「music-gen-models」、Kaggle のデータ「music-gen-yomi」は、変えると保存した曲や設定が見えなくなる・置き直しになるので、元の名前のまま使う。
 - 曲を作る場所（2026-12-27 ユーザー「設定画面からModalとKaggleのどっちを使うか選択させる」）: 設定で Modal / Kaggle を選ぶ（index.html の gpu・GPU_NOTE が下の注意書き）。job["gpu"] が "kaggle" なら server.py の run_job が worker/kaggle_yue2.py（無料の T4 を 2 台まで）を動かす。中身は Modal と同じ yue2_job.py。順番待ち・準備中・作曲中は client.log の「【状態】」の行を server.py の kaggle_phase が読んで画面に出す。読み仮名の辞書は Kaggle の非公開データ music-gen-yomi に置いてあるので、yomi_jmdict を変えたら入れ直す。歌詞の時間合わせ（align_audio）は Modal で動くため、Kaggle のときはしない。Kaggle の GPU で BGM 2 案は最後まで作れた（2026-12-28。約 80 分）。**歌はまだ確かめていない**。
 - app/modal_cost.py: Modal の料金の見積もりと記録（見積もり → 作り終わったら実際の時間・明細の料金を app/_logs/modal_cost_records.jsonl に足し、次の見積もりに使う）。Modal を使わなくなったら、このファイルと「modal_cost」と書いた行（server.py・index.html）を消すだけで外せる。
 - 変更は git で記録されている。直す前と後の状態は、アプリが自動で記録する（自分で git の履歴を書き換えない）。

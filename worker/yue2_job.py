@@ -1852,7 +1852,7 @@ def edit_bgm(job):
         if remaining() <= EST:
             break
         # 曲調・速さだけの修正は、1 回目は元の乱数を使い、頼んでいない所の違いを小さくする
-        same = k == 1 and not rescore and keep is None and "replay" not in by and song.get("seed") is not None
+        same = k == 1 and int(job.get("case_index", 1)) == 1 and not rescore and keep is None and "replay" not in by and song.get("seed") is not None
         n_, seed, t0, why = next_att(), int(song["seed"]) if same else random.randrange(2 ** 31 - 1), time.time(), None
         if n_ > 1:
             progress(composing(n_), None, "start")
@@ -2188,7 +2188,8 @@ def edit(job):
         json.dump({"ok": False, "ops": ops, "summary": summary, "reason": reason}, open(f"{OUT}/edit_result.json", "w"), ensure_ascii=False, indent=1)
         return
     keys_plan = song.get("section_keys")   # 区切りごとのキー（key の操作があれば、apply_ops が動かしたあとのもの）
-    seed = int(song.get("seed") or random.randrange(2 ** 31))   # 同じ seed にして、変えていない部分の違いを小さくする
+    # 同じ seed にして、変えていない部分の違いを小さくする。2 案目からは、案ごとに違う曲になるよう乱数を変える
+    seed = int(song.get("seed") or random.randrange(2 ** 31)) if int(job.get("case_index", 1)) == 1 else random.randrange(2 ** 31)
     result = {"ops": ops, "summary": summary}
     # 歌詞のない区切り（イントロなど）に歌い始めを指定されていたら、そのあとで最初に歌詞のある区切りへ移す
     # （歌い始めを指定したときは、歌詞のない区切りの歌の音を休みにするので、指定はそこへ行かないと効かない）
@@ -2427,4 +2428,7 @@ if __name__ == "__main__":
         import align
         align.READINGS.update(job["readings"])
         log("読みを受け取った言葉:", job["readings"])
+    if job["mode"] == "edit" and int(job.get("case_total", 1)) > 1:   # 作り直しを何案か同時に作るとき、経過を案ごとにまとめる
+        CUR_CASE = int(job["case_index"])
+        progress(composing(1), kind="start")
     {"generate": generate, "edit": edit, "align": align_only, "raw": raw}[job["mode"]](job)

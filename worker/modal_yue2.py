@@ -38,7 +38,7 @@ for f in FILES:
 image = image.add_local_file(os.path.join(HERE, "..", "app", "sing_speed.py"), "/root/ace/sing_speed.py")   # 歌詞の音の数え方（speed_frame.py が使う）
 
 models = modal.Volume.from_name("music-gen-models", create_if_missing=True)
-app = modal.App("music-gen-yue2", image=image)
+app = modal.App("music-generator-yue2", image=image)
 
 
 # scaledown_window=2: 処理が終わったあと、GPU を待たせておく時間を最短（2 秒）にする。Modal の標準は 60 秒で、その待ち時間も料金がかかる。
@@ -72,10 +72,10 @@ def run(job: dict) -> dict:
 
 
 def split_cases(job):
-    """新しく作る案が 2 つ以上なら、1 案ずつの依頼に分ける（2026-12-02 ユーザー「複数案のときは同時並行にして」）。
+    """作る案（新しく作る・作り直す。作り直しは 2026-12-28 から）が 2 つ以上なら、1 案ずつの依頼に分ける（2026-12-02 ユーザー「複数案のときは同時並行にして」）。
     案ごとに GPU を 1 台ずつ使い、同時に作る。作り直しは、それぞれの GPU の中で行う"""
     n = int(job.get("n_songs", 1))
-    if job.get("mode") != "generate" or n <= 1:
+    if job.get("mode") not in ("generate", "edit") or n <= 1:
         return [job]
     jobs = []
     for i in range(n):
@@ -86,9 +86,37 @@ def split_cases(job):
     return jobs
 
 
-def merge(results):
+def merge_edit(results):
+    """作り直しの、案ごとの結果を 1 つにまとめる。曲のファイル（edit_try1 など）は案ごとに同じ名前なので、案の番号を付ける。
+    edit_result.json の cases に案ごとの結果を並べる"""
+    files, logs, cases = {}, [], []
+    for k, f in enumerate(results, 1):
+        r = None
+        if isinstance(f, dict):
+            logs.append(f"===== {k}案目 =====\n".encode() + f.get("log.txt", b""))
+            new = lambda x: f"edit_try_case{k}_" + x[len("edit_try"):].lstrip("_")
+            for name, data in f.items():
+                if name.startswith("edit_try"):
+                    files[new(name)] = data
+            if "edit_result.json" in f:
+                r = json.loads(f["edit_result.json"])
+                if str(r.get("name") or "").startswith("edit_try"):
+                    r["name"] = new(r["name"])
+        else:
+            logs.append(f"===== {k}案目 =====\n途中で止まりました: {f!r}\n".encode())
+        cases.append(dict(r or {"ok": False, "reason": "途中で止まりました" + ("" if isinstance(f, dict) else f"（{str(f)[:200]}）")}, case=k))
+    first = next((c for c in cases if c.get("ops")), {})
+    files["edit_result.json"] = json.dumps({"ok": any(c.get("ok") for c in cases), "ops": first.get("ops", []), "summary": first.get("summary", ""), "cases": cases},
+                                           ensure_ascii=False, indent=1).encode()
+    files["log.txt"] = b"\n".join(logs)
+    return files
+
+
+def merge(results, mode="generate"):
     """案ごとの結果を 1 つにまとめる。曲のファイルは案の番号付き（song2_try1 など）なので重ならない。
     結果の一覧（results.json・generate_result.json）はつなげ、log.txt は案ごとに区切って並べる"""
+    if mode == "edit":
+        return merge_edit(results)
     files, logs, res_all, judge_fails, range_fail = {}, [], [], [], 0
     for k, f in enumerate(results, 1):
         if not isinstance(f, dict):   # その案の GPU が途中で止まった
@@ -121,7 +149,7 @@ def main(job_path, out_dir):
             files = run.remote(jobs[0])
         else:
             # 案の数だけ GPU を同時に使う。1 案が途中で止まっても、ほかの案の曲は受け取る
-            files = merge(list(run.map(jobs, order_outputs=True, return_exceptions=True)))
+            files = merge(list(run.map(jobs, order_outputs=True, return_exceptions=True)), job["mode"])
     for name, data in files.items():
         dst = os.path.join(out_dir, name if name == "log.txt" else os.path.join("outputs", name))
         open(dst, "wb").write(data)

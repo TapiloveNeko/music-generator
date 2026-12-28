@@ -82,7 +82,7 @@ def model():
     m["generate_pass"] = _blend(DEFAULTS["generate_pass"], [r.get("passed", 0) / max(1, r.get("tries") or 1) for r in gen])
     m["bgm_sec"] = _blend(DEFAULTS["bgm_sec"], [r["gpu_sec"] / max(1, r.get("songs") or 1) for r in rs if r.get("mode") == "bgm" and r.get("gpu_sec")])
     ed = [r for r in rs if r.get("mode") == "edit" and r.get("gpu_sec")]
-    m["edit_base_sec"] = _blend(DEFAULTS["edit_base_sec"], [r["gpu_sec"] - sum(a.get("sec", 0) for a in r.get("steps", [])) for r in ed])
+    m["edit_base_sec"] = _blend(DEFAULTS["edit_base_sec"], [(r["gpu_sec"] - sum(a.get("sec", 0) for a in r.get("steps", []))) / max(1, r.get("songs") or 1) for r in ed])
     steps = [a for r in ed for a in r.get("steps", []) if a.get("sec")]
     if len(steps) >= 3:
         # 1 回の時間を、歌い出しの位置に比例する形に合わせる（最小二乗）。最初の値も 5 回分として混ぜる
@@ -158,6 +158,8 @@ def estimate(mode, ops=None, abc=None, n_songs=1, sims=4000, section_keys=False)
         costs.append(usd(sec)); fails += failed
     costs.sort()
     mid, bad = costs[len(costs) // 2], costs[int(len(costs) * 0.9)]
+    if mode == "edit":   # 案ごとに GPU を 1 台使う
+        mid, bad = mid * max(1, int(n_songs)), bad * max(1, int(n_songs))
     fail_p = fails / sims
     text = f"Modal の料金: およそ {mid:.2f} ドル"   # 画面に出す文（2026-11-29 ユーザー「およそ◯ドルだけでいい」）
     return {"mid": round(mid, 3), "p90": round(bad, 3), "fail_prob": round(fail_p, 3), "entries": len(ent), "text": text}
@@ -169,12 +171,14 @@ def record_run(folder, job, client_log_text, ok):
     name = os.path.basename(folder)
     log_p = os.path.join(LOGS, name + ".txt")
     log = open(log_p, errors="replace").read() if os.path.exists(log_p) else ""
-    m_ = re.findall(r"全体 (\d+)秒", log)
+    # 案ごとに GPU を 1 台使うので、案ごとの時間を足す
+    m_ = [int(x[-1]) for x in (re.findall(r"終了コード -?\d+ / 全体 (\d+)秒", c) for c in re.split(r"^===== \d+案目 =====$", log, flags=re.M)) if x]
+    cases = max(1, len(m_))
     rec = {"name": name, "mode": "bgm" if job.get("bgm") else job.get("mode"), "at": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": bool(ok),
-           "estimate": job.get("modal_cost_estimate"), "gpu_sec": int(m_[-1]) if m_ else None,
+           "estimate": job.get("modal_cost_estimate"), "gpu_sec": sum(m_) if m_ else None,
            "app_ids": sorted(set(re.findall(r"\bap-[A-Za-z0-9]{10,}\b", client_log_text or ""))), "billed_usd": None}
     if rec["gpu_sec"]:
-        rec["log_usd"] = round((rec["gpu_sec"] + DEFAULTS["overhead_sec"]) * GPU_USD_PER_SEC * OTHER_FACTOR, 4)
+        rec["log_usd"] = round((rec["gpu_sec"] + DEFAULTS["overhead_sec"] * cases) * GPU_USD_PER_SEC * OTHER_FACTOR, 4)
     if rec["mode"] == "bgm":
         rec["songs"] = int(job.get("n_songs") or 1)
     elif rec["mode"] == "generate":
@@ -183,6 +187,7 @@ def record_run(folder, job, client_log_text, ok):
         rec["tries"] = len(re.findall(r"^曲\d+（\d+回目）(?:合格|不合格)", log, flags=re.M)) or None
         rec["passed"] = len(re.findall(r"^曲\d+（\d+回目）合格", log, flags=re.M))
     else:
+        rec["songs"] = int(job.get("n_songs") or 1)
         # 歌い出しの作り直しの記録（yue2_job が回ごとの json の times.stepwise に残す）
         steps = []
         abc = (job.get("song") or {}).get("abc")

@@ -54,6 +54,7 @@
   .cfg-row input[type=number] { width: 8rem; }
   .cfg-meta { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: .6rem; font-size: 1.3rem; color: rgba(255,255,255,.8); }
   .cfg-meta button { flex: none; border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.05); border-radius: 8px; padding: .4rem 1rem; color: #fff; cursor: pointer; font-size: 1.2rem; }
+  .key-clear { flex: none; border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.05); border-radius: 8px; padding: .4rem 1rem; color: #fff; cursor: pointer; font-size: 1.2rem; }
   [hidden] { display: none !important; }
 
   /* 入力欄などの幅は前のまま（枠 900px から左右の余白 3rem を引いた幅） */
@@ -306,6 +307,19 @@
     <button type="button" class="seg-btn gpu-btn" data-gpu="kaggle" role="radio">Kaggle</button>
   </div>
   <div class="hint" id="gpuNote" style="white-space:pre-line;margin-bottom:2rem"></div>
+  <h3>相談する AI</h3>
+  <div class="seg" role="radiogroup" aria-label="相談する AI">
+    <button type="button" class="seg-btn ai-btn" data-ai="claude" role="radio">Claude</button>
+    <button type="button" class="seg-btn ai-btn" data-ai="chatgpt" role="radio">ChatGPT</button>
+    <button type="button" class="seg-btn ai-btn" data-ai="gemini" role="radio">Gemini</button>
+  </div>
+  <div id="geminiBox" class="mt" hidden>
+    <div class="seg"><input id="geminiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Gemini の API キー" aria-label="Gemini の API キー" style="flex:3 1 0;min-width:0">
+      <button type="button" class="seg-btn" id="geminiSave">保存して使う</button></div>
+    <div class="hint" id="geminiState"></div>
+  </div>
+  <div class="field-err" id="aiErr" hidden></div>
+  <div class="hint" id="aiNote" style="white-space:pre-line;margin-bottom:2rem"></div>
   <h3>YuE2 への指示の強さ</h3>
   <div class="cfg-row">
     <input type="range" id="cfg_range" min="0" max="20" step="0.1" value="1" list="cfg_ticks" aria-label="YuE2 への指示の強さ（つまみ）">
@@ -406,7 +420,7 @@
 
 [Outro]"></textarea>
         <div class="field-err" id="lyricsErr" hidden></div>
-        <div class="hint">「イントロ」「Aメロ」「Bメロ」「サビ」「Cメロ」「間奏」「アウトロ」などの見出しを1行で書くと、アプリが YuE2 の分かる形（[Intro] [Verse] [Pre-Chorus] [Chorus] [Bridge] [Instrumental] [Outro]）に自動で置き換えます。見出しがなくても作れますが、その場合は歌詞をそのまま YuE2 に渡すので、どこがサビになるかなどは YuE2 次第です（Claude は歌詞に手を加えません）。</div>
+        <div class="hint">「イントロ」「Aメロ」「Bメロ」「サビ」「Cメロ」「間奏」「アウトロ」などの見出しを1行で書くと、アプリが YuE2 の分かる形（[Intro] [Verse] [Pre-Chorus] [Chorus] [Bridge] [Instrumental] [Outro]）に自動で置き換えます。見出しがなくても作れますが、その場合は歌詞をそのまま YuE2 に渡すので、どこがサビになるかなどは YuE2 次第です（<span class="aiName">Claude</span> は歌詞に手を加えません）。</div>
         </div>
         <div class="hint mt" id="lyricsAuto" hidden>「1. どんな曲を作るか」に合わせて、<span class="aiName">Claude</span> が歌詞を作ります。日本語に英語のフレーズを混ぜて、韻を踏みます。テーマや一人称の指定がなければ、勝負事や人生などスケールの大きいテーマで、一人称は「俺」にします。1曲ごとに別の歌詞になります。作った歌詞は、できた曲の画面で見られます。</div>
       </div>
@@ -645,12 +659,49 @@ $("bgmGo").onclick = async () => {
 
 // ---------- 歌詞と修正の相談に使う AI ----------
 let aiName = "Claude";
-// 使う AI は画面では選ばない（替えるときは、llm_bridge.py の仕組みで設定ファイルを置く）。画面の名前の表示だけに使う
+// 設定の「相談する AI」で選ぶ（2026-12-28 ユーザー）。選んだものはサーバー（app/ai_choice.json）に残る
+const AI_NOTE = {
+  claude: "・Claude の有料プランの使用量から引かれます（API の料金はかかりません）\n・相談の中でアプリのプログラムを直せるのは、Claude を選んでいるときだけです",
+  chatgpt: "・ChatGPT のプランの Codex の枠から引かれます（API の料金はかかりません）。VS Code の Codex と同じ枠で、普通のチャットの枠とは別です\n・無料プランは枠が少なく、戻るまで約30日かかります\n・返事や歌詞の質は Claude と変わることがあります",
+  gemini: "・Google の無料枠で使えます。回数の上限は毎日戻ります\n・無料枠で送った内容（相談の文や歌詞）は、Google の製品の改善に使われることがあります\n・上限に達したモデルがあると、Gemini の別のモデルで書きます\n・返事や歌詞の質は Claude と変わることがあります",
+};
+let aiState = {ai: "claude"}, aiView = "claude";
 function showLLM(j) {
-  aiName = j.set ? j.name : "Claude";
+  aiName = j.name || "Claude"; aiState = j;
   const h = document.querySelector("#chatTitle"); if (h) h.textContent = `この曲を ${aiName} と相談して直す`;
   document.querySelectorAll(".aiName").forEach(e => e.textContent = aiName);
+  showAi(j.ai || "claude");
 }
+// v: 設定に見せている AI（Gemini のキーを入れる前は、見せているだけで、まだ切り替わっていない）
+function showAi(v) {
+  aiView = v;
+  document.querySelectorAll(".ai-btn").forEach(b => { b.classList.toggle("active", b.dataset.ai === v); b.setAttribute("aria-checked", b.dataset.ai === v); });
+  $("aiNote").textContent = AI_NOTE[v];
+  $("geminiBox").hidden = v !== "gemini";
+  const st = $("geminiState"); st.textContent = "";
+  if (v !== "gemini") return;
+  if (aiState.gemini_key) {
+    st.append(`保存したキー: ${aiState.gemini_key}　`);
+    const b = document.createElement("button"); b.type = "button"; b.className = "key-clear"; b.textContent = "キーを消す"; b.onclick = () => setAi("claude", {clear_key: true}); st.append(b);
+  } else {
+    st.append(`キーを保存するまでは、${aiName} のままです。キーは `);
+    const a = document.createElement("a"); a.href = "https://aistudio.google.com/apikey"; a.target = "_blank"; a.rel = "noopener"; a.style.cssText = "color:inherit;text-decoration:underline"; a.textContent = "Google AI Studio"; st.append(a, " で発行できます（無料）。");
+  }
+}
+async function setAi(ai, more = {}) {
+  fieldErr("aiErr", "");
+  if (ai === "gemini" && !more.key && !aiState.gemini_key) { showAi("gemini"); $("geminiKey").focus(); return; }
+  const bs = [...document.querySelectorAll(".ai-btn"), $("geminiSave")]; bs.forEach(b => b.disabled = true);
+  try {
+    const r = await fetch("/llm", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ai, ...more})}), j = await r.json();
+    if (!r.ok) { fieldErr("aiErr", j.error || "切り替えられませんでした"); return; }
+    $("geminiKey").value = ""; showLLM(j);
+  } catch (e) { fieldErr("aiErr", "アプリのサーバーにつながりませんでした"); }
+  finally { bs.forEach(b => b.disabled = false); }
+}
+document.querySelectorAll(".ai-btn").forEach(b => b.onclick = () => setAi(b.dataset.ai));
+$("geminiSave").onclick = () => { const key = $("geminiKey").value.trim(); if (key) setAi("gemini", {key}); else fieldErr("aiErr", "Gemini の API キーを入れてください"); };
+$("geminiKey").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) $("geminiSave").click(); });
 async function loadLLM() { try { showLLM(await (await fetch("/llm")).json()); } catch (e) {} }
 loadLLM();
 
@@ -811,6 +862,7 @@ function renderProgress() {
   }
 }
 setInterval(() => { if (status.running) renderProgress(); }, 1000);
+const EDIT_CANCELLED = "作り直しをキャンセルしました。曲はできていません。";
 let editFrom = null;   // 修正を頼んだ曲（失敗したときに戻る先）
 async function poll() {
   clearTimeout(pollTimer);
@@ -823,13 +875,13 @@ async function poll() {
     poll.once = true;
     // 作り直しの途中で画面を閉じ、終わってから開いたとき: 失敗の知らせを、まだ会話の記録に書いていなければ書く
     // （2026-11-29: 書いていなかったので、そのあと会話を続けると「作り直しに失敗しました」が会話から消えた）
-    if (!s.running && s.kind === "edit" && s.phase === "失敗") {
+    if (!s.running && s.kind === "edit" && (s.phase === "失敗" || s.cancelled)) {
       let k = ""; try { k = localStorage.getItem("musicgen_edit_from") || ""; } catch (e) {}
       if (k) {
         if (!runs.length) await loadRuns();
         for (const rr of runs) for (const y of rr.songs) if (keyOf(rr, y) === k) {
           const mk = [...(y.chat || [])].reverse().find(c => c.started);
-          if (mk) { mk.started = false; mk.failed = true; mk.text = "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + s.detail : ""); await dbPutRun(rr); }
+          if (mk) { mk.started = false; mk.failed = true; mk.text = s.cancelled ? EDIT_CANCELLED : "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + s.detail : ""); await dbPutRun(rr); }
         }
         try { localStorage.removeItem("musicgen_edit_from"); } catch (e) {}
       }
@@ -839,6 +891,16 @@ async function poll() {
   $("go").disabled = $("bgmGo").disabled = !!s.running;
   if (lastRunning && !s.running && s.cancelled) {
     // キャンセルしたときは、お知らせも画面の切り替えもしない（押した時点で入力画面に戻っている）
+    // 作り直しのキャンセルは、その曲の会話に「作り直しをキャンセルしました」と残す（2026-12-28 ユーザー）
+    if (s.kind === "edit") {
+      let k = ""; try { k = localStorage.getItem("musicgen_edit_from") || ""; localStorage.removeItem("musicgen_edit_from"); } catch (e) {}
+      for (const rr of runs) for (const y of rr.songs) if (editFrom ? y === editFrom.x : keyOf(rr, y) === k) {
+        const mk = [...(y.chat || [])].reverse().find(c => c.started);
+        if (mk) { mk.started = false; mk.failed = true; mk.text = EDIT_CANCELLED; await dbPutRun(rr); }
+      }
+      editFrom = null;
+      if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x);
+    }
   } else if (lastRunning && !s.running) {
     const id = s.folder;
     await syncAndRender();
@@ -1272,6 +1334,30 @@ function groups() {
   return map;
 }
 const groupOf = key => groups().get(key) || [];
+// この曲が、元をたどってできた曲の並び（最初の曲 → … → この曲）。何案か作った修正では、選ばなかった案は入れない。
+// 直接の元の曲が分からない（消した・記録がない）ときは、前と同じく、それより前の曲を全部入れる
+function lineage(r, x) {
+  const g = groupOf(rootKeyOf(r, x)), out = [];
+  let i = g.findIndex(v => v.x === x);
+  if (i < 0) return [{run: r, x}];
+  while (i >= 0) {
+    out.unshift(g[i]);
+    const p = isEdit(g[i].run) ? (g[i].run.settings.form || {}).edit_parent : "", j = p ? g.findIndex(v => keyOf(v.run, v.x) === p) : -1;
+    if (j < 0 || j >= i) { out.unshift(...g.slice(0, i)); break; }
+    i = j;
+  }
+  return out;
+}
+// 何回目の修正か。同じ回に作った何案かは、同じ回数で数える
+const verNo = (vs, i) => new Set(vs.slice(0, i + 1).map(v => isEdit(v.run) ? v.run.id : keyOf(v.run, v.x))).size - 1;
+const caseText = x => (x.meta || {}).case ? `・${x.meta.case}案目` : "";
+// 相談の欄を付ける曲: ふつうは一番新しい曲。何案かある修正で「この案を相談して直す」を押したら、その曲（次の曲ができるまで）
+function chatIndex(vs) {
+  const id = vs[vs.length - 1].run.id.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/), made = id ? new Date(+id[1], id[2] - 1, +id[3], +id[4], +id[5], +id[6]).getTime() : 0;
+  let best = vs.length - 1, at = made;
+  vs.forEach((v, i) => { if ((v.x.picked || 0) > at) { best = i; at = v.x.picked; } });
+  return best;
+}
 function openFirstSong(runId) {
   const r = runs.find(x => x.id === runId);
   if (!r || !r.songs.length) return false;
@@ -1353,17 +1439,25 @@ async function renderSong(runId, name) {
   const vs = groupOf(key);
   if (!vs.length) { box.innerHTML = '<div class="empty">この曲は見つかりません。</div>'; return; }
   summarizePast(vs);   // 過去の修正の「修正の指示」を、要約に直す（裏で）
-  box.innerHTML = vs.map((v, i) => sectionHtml(v.run, v.x, i, i === vs.length - 1)).join("");
+  const ci = chatIndex(vs);
+  box.innerHTML = vs.map((v, i) => sectionHtml(v.run, v.x, i, i === ci, verNo(vs, i))).join("");
+  vs.forEach((v, i) => { const b = $(`sec-${i}`).querySelector(".pick-case"); if (b) b.onclick = async () => {
+    const er = b.nextElementSibling;
+    if (chatBusy) { er.textContent = `${aiName} の返事が終わってから押してください`; er.hidden = false; return; }
+    v.x.picked = Date.now(); await dbPutRun(v.run); window._openAtPick = true; renderSong(runId, name);
+  }; });
   const folds = () => vs.forEach((v, i) => { const sec = $(`sec-${i}`); if (sec) setupCondFold(sec.querySelector(".cond-box"), sec.querySelector(".cond-more"), sec.querySelector(".judge-line"), sec.querySelector(".speed-line")); });
   folds(); keyAgainShow();
   vs.forEach((v, i) => speedShow(i, v.x));
   window.onresize = folds;   // 画面の幅が変わると折り返しの行数も変わるので、測り直す
   vs.forEach((v, i) => { $(`sec-${i}`).querySelector(".del-sec").onclick = () => deleteSong(v.run, v.x.name); });
   vs.forEach((v, i) => { const pb = $(`past-${i}`); if (pb) pastChat(pb, v.x); });   // その曲で相談した内容（読むだけ・全部表示）
-  const last = vs[vs.length - 1];
+  const last = vs[ci];
   const lm = last.x.meta || {};
   if (lm.abc && lm.style && lm.lyrics) {
     renderChat(last.run, last.x);
+    $("editN").oninput = () => { try { localStorage.setItem(EDIT_N_KEY, $("editN").value); } catch (e) {} renderChat(last.run, last.x); };
+    $("editN").onchange = () => { $("editN").value = editCount(); };
     $("chatSend").onclick = () => sendChat(last.run, last.x);
     { const ta = $("chatIn"); const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; }; ta.addEventListener("input", grow); }
     $("chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(last.run, last.x); } };
@@ -1371,13 +1465,16 @@ async function renderSong(runId, name) {
   }
   // 開いたときは、一番新しい曲の頭から（プレーヤーと歌詞を出し終わると上のセクションが伸びるので、最後にもう一度合わせる）
   const atChat = !!window._openAtChat; window._openAtChat = false;
+  const atPick = !!window._openAtPick; window._openAtPick = false;
+  const newest = vs.findIndex(v => v.run === vs[vs.length - 1].run);   // 何案か作った回なら、1 案目の頭
   const toLatest = () => {
     if (atChat) {   // 修正に失敗して戻ったときは、会話の最後（失敗の理由）が見える位置
       const m = $("chat") && $("chat").lastElementChild; if (!m) return;
       window.scrollTo(0, Math.max(0, m.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2)); return;
     }
-    const el = $(`sec-${vs.length - 1}`); if (!el) return;
-    window.scrollTo(0, vs.length > 1 ? Math.max(0, el.getBoundingClientRect().top + window.scrollY - 20) : 0); };
+    if (atPick) { const p = $("chatTitle"); if (p) window.scrollTo(0, Math.max(0, p.getBoundingClientRect().top + window.scrollY - 80)); return; }
+    const el = $(`sec-${newest}`); if (!el) return;
+    window.scrollTo(0, newest > 0 ? Math.max(0, el.getBoundingClientRect().top + window.scrollY - 20) : 0); };
   toLatest();
   // 上の曲の歌詞やプレーヤーがあとから出て高さが変わっても、一番新しい曲の頭に合わせ続ける（ご自分でスクロールしたら止める）
   // 2026-11-16: 曲が 8 つになると、読み込みのあとに上のセクションが伸びて、位置が上にずれた
@@ -1403,12 +1500,12 @@ async function renderSong(runId, name) {
     setupPlayer(ctrl);
     // 保存するときのファイル名も、曲のタイトルにする（ファイル名に使えない文字は除く）
     const t = baseTitle(r, x) ? songTitle(r, x).replace(/[\\/:*?"<>|]/g, "") : "";
-    ctrl.querySelector("a").download = t ? t + (i ? `（${i}回目の修正）` : "") + (x.name.match(/\.\w+$/) || [".mp3"])[0] : x.name;
+    ctrl.querySelector("a").download = t ? t + (i ? `（${verNo(vs, i)}回目の修正${caseText(x)}）` : "") + (x.name.match(/\.\w+$/) || [".mp3"])[0] : x.name;
     // 歌詞の時間がある曲だけ、歌詞が光る動画（mp4）でも保存できる。動画は押したときだけ作る
     if ((x.meta || {}).lyric_timing) {
       const vb = document.createElement("button");
       vb.type = "button"; vb.className = "btn-sub"; vb.textContent = "動画でダウンロード";
-      vb.onclick = () => downloadVideo(vb, blob, x.meta.lyric_timing, t ? t + (i ? `（${i}回目の修正）` : "") : x.name.replace(/\.\w+$/, ""), baseTitle(r, x) ? songTitle(r, x) : "");
+      vb.onclick = () => downloadVideo(vb, blob, x.meta.lyric_timing, t ? t + (i ? `（${verNo(vs, i)}回目の修正${caseText(x)}）` : "") : x.name.replace(/\.\w+$/, ""), baseTitle(r, x) ? songTitle(r, x) : "");
       ctrl.appendChild(vb);
     }
     if ($(`lyr-${i}`)) renderLyrics(r, x, ctrl.querySelector("audio"), $(`lyr-${i}`), $(`note-${i}`));
@@ -1418,20 +1515,21 @@ async function renderSong(runId, name) {
 }
 // セクションの見出し: 作った日時と、最初の曲／何回目の修正／作り直し（それだけ）
 const CLAUDE_TESTS = new Set(["20261116-012003", "20261116-013036", "20261116-013643", "20261116-014312", "20261116-015513", "20261116-024117", "20261116-234622"]);
-function secLabel(r, x, i) {
+function secLabel(r, x, i, no) {
   // 回数は、修正も新しく作る画面から作った曲も、同じ通し番号で数える（同じ目的の曲として 1 つのまとまりに並べているため）
   // 11/16 の 7 曲は、Claude が試しで同じ歌詞のまま作ったもの。ユーザーの希望で、この会話の中の修正として数える（この 7 曲だけの特別扱い）
-  const kind = i === 0 ? "最初の曲" : isEdit(r) || CLAUDE_TESTS.has(r.id.slice(0, 15)) ? `${i}回目の修正` : `${i}回目（新しく作る画面から作成）`;
+  const kind = i === 0 ? "最初の曲" : isEdit(r) || CLAUDE_TESTS.has(r.id.slice(0, 15)) ? `${no}回目の修正${caseText(x)}` : `${no}回目（新しく作る画面から作成）`;
   return `${esc(madeAt(r))} ・ ${kind}`;
 }
-function sectionHtml(r, x, i, latest) {
+function sectionHtml(r, x, i, latest, no = i) {
   const f = r.settings.form || {}, t = r.settings.timing || {};
   const meta = x.meta || {};
   const bgm = isBgm(r), lyrics = bgm ? "" : meta.lyrics || (f.auto_lyrics ? "" : f.lyrics) || "";
   const canEdit = latest && !!(meta.abc && meta.style && meta.lyrics);
   const edit = r.edit || {};
   return `<section class="song-sec${i ? " later" : ""}" id="sec-${i}">
-    <div class="sec-label">${secLabel(r, x, i)}</div>
+    <div class="sec-label">${secLabel(r, x, i, no)}</div>
+    ${(edit.case_fails || []).length && r.songs[0] === x ? `<div class="field-err keep-lines" style="text-align:center">できなかった案:\n${esc(edit.case_fails.join("\n"))}</div>` : ""}
     <div class="run-head">${esc(songTitle(r, x))}</div>
     <div class="cond-box"><div class="cond-inner">
     <div class="run-cond spec"><span>指定:</span><div>
@@ -1462,6 +1560,8 @@ function sectionHtml(r, x, i, latest) {
       </div>
       <div class="ref-part" id="chatRefPart" hidden style="margin-bottom:1rem"></div>
       <div class="field-err" id="chatRefErr" hidden style="margin-bottom:1rem"></div>
+      <div class="ref-row" style="margin-bottom:1rem"><span class="hint" style="margin:0">作る曲の案数（最大10案まで）</span>
+        <input type="number" id="editN" min="1" max="10" value="${editCount()}" style="width:8rem" aria-label="作り直す曲の案数"></div>
       <div class="tabs"${bgm ? ' style="display:none"' : ""}><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
       <div id="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
@@ -1482,9 +1582,10 @@ function sectionHtml(r, x, i, latest) {
         <button class="btn-sub" id="chatSend" type="button">送る</button>
       </div>
       <div class="field-err" id="chatErr" hidden></div>
-      <div class="hint">${bgm ? `楽器・弾き方・雰囲気、速さ、キー、メロディ、タイトルを相談できます。${meta.tokens ? "「1:03から先だけ」のように、途中から最後までを作り直すこともできます（それより前は元の音のまま残ります）。" : "この曲は、途中から作り直すためのデータを残す前に作ったので、作り直しは曲全体になります。"}楽器を1つだけ変えることはできず、作り直した所はほかの楽器の弾き方も変わります。直した曲は、この画面の一番下に足します（この曲はそのまま残ります）。Enter で改行、⌘+Enter で送信。` : `メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、Claude がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。`}</div>
+      <div class="hint">${bgm ? `楽器・弾き方・雰囲気、速さ、キー、メロディ、タイトルを相談できます。${meta.tokens ? "「1:03から先だけ」のように、途中から最後までを作り直すこともできます（それより前は元の音のまま残ります）。" : "この曲は、途中から作り直すためのデータを残す前に作ったので、作り直しは曲全体になります。"}楽器を1つだけ変えることはできず、作り直した所はほかの楽器の弾き方も変わります。直した曲は、この画面の一番下に足します（この曲はそのまま残ります）。Enter で改行、⌘+Enter で送信。` : `メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。<span class="aiName">${esc(aiName)}</span> が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、<span class="aiName">${esc(aiName)}</span> がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。`}</div>
       </div>
     </div>` : ""}
+    ${!canEdit && meta.case && meta.abc && meta.style && meta.lyrics ? `<div style="margin-top:2rem"><button type="button" class="btn-sub pick-case">この案を相談して直す</button><div class="field-err" hidden></div></div>` : ""}
     ${!canEdit && (x.chat || []).some(m => m.text && !m.started) ? `<div class="panel"><h2>この曲で相談した内容</h2>
       <div class="chat past-chat" id="past-${i}"></div></div>` : ""}
     ${flowHtml(r, x)}
@@ -1782,6 +1883,9 @@ async function alignLyrics(r, x, onDone, note) {
   }
 }
 
+// 作り直す案の数（相談の欄の「作る曲の案数」）。ブラウザに残す
+const EDIT_N_KEY = "music-gen:edit-n";
+function editCount() { let v = 1; try { v = +localStorage.getItem(EDIT_N_KEY) || 1; } catch (e) {} return Math.min(10, Math.max(1, Math.round(v))); }
 // ---------- Claude との相談（曲ごとの会話は、曲と一緒にブラウザに保存する） ----------
 let chatBusy = false;
 let chatShown = null;   // 今画面に出している会話の曲（状態を受け取ったあとに、失敗の理由を出し直すため）
@@ -1798,12 +1902,12 @@ function renderChat(r, x) {
       if (i !== log.length - 1 || status.running) return;
       const why = status.kind === "edit" && status.phase === "失敗" && status.detail ? "\n" + status.detail : "";
       const f = document.createElement("div");
-      f.className = "msg ai"; f.textContent = "作り直しに失敗しました。曲はできていません。" + why;
+      f.className = "msg ai"; f.textContent = status.kind === "edit" && status.cancelled ? EDIT_CANCELLED : "作り直しに失敗しました。曲はできていません。" + why;
       addRetry(f, r, x, log, i);
       box.appendChild(f);
       return;
     }
-    if (m.role === "assistant" && m.failed) {   // 失敗の理由（作り直しの印を置き換えたもの）
+    if (m.role === "assistant" && m.failed) {   // 失敗の理由・キャンセルの知らせ（作り直しの印を置き換えたもの）
       const f = document.createElement("div");
       f.className = "msg ai"; f.textContent = m.text;
       if (i === log.length - 1) addRetry(f, r, x, log, i);
@@ -1823,7 +1927,7 @@ function renderChat(r, x) {
     if (m.role === "user" && (m.queued || m.cancelled)) {
       // 考え中に送った文（前の返事が終わったら送る）と、キャンセルした文
       const n = document.createElement("div"); n.className = "msg-note";
-      n.textContent = m.cancelled ? "キャンセルしました（Claude には渡していません）" : "送信待ち（今の返事が終わったら送ります）";
+      n.textContent = m.cancelled ? "キャンセルしました（AI には渡していません）" : "送信待ち（今の返事が終わったら送ります）";
       d.appendChild(n);
       if (m.cancelled) d.classList.add("cancelled");
     }
@@ -1850,9 +1954,10 @@ function renderChat(r, x) {
       b.onclick = () => requestEdit(r, x, m);
       d.appendChild(document.createElement("br"));
       // Modal の料金の見積もり（ボタンのすぐ上に出す。Modal を使わなくなったら、この行を消す）
-      { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.style.margin = ".4rem 0 .8rem"; c.textContent = gpu === "kaggle" ? "" : m.modal_cost || ""; d.appendChild(c);
-        fetch("/modal_cost_edit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({gpu, bgm: isBgm(r), ops: m.ops, abc: (x.meta || {}).abc || ""})})
-          .then(r_ => r_.json()).then(j_ => { if (j_.text) { if (gpu === "modal") m.modal_cost = j_.text; c.textContent = j_.text; } }).catch(() => {}); }
+      { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.style.margin = ".4rem 0 .8rem"; c.textContent = gpu === "kaggle" || editCount() > 1 ? "" : m.modal_cost || ""; d.appendChild(c);
+        const n_ = editCount();
+        fetch("/modal_cost_edit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({gpu, bgm: isBgm(r), n_songs: n_, ops: m.ops, abc: (x.meta || {}).abc || ""})})
+          .then(r_ => r_.json()).then(j_ => { if (j_.text) { if (gpu === "modal" && n_ === 1) m.modal_cost = j_.text; c.textContent = j_.text; } }).catch(() => {}); }
       d.appendChild(b);
     }
     box.appendChild(d);
@@ -1860,7 +1965,7 @@ function renderChat(r, x) {
   if (chatBusy) {
     // 考え中の吹き出しの中に、キャンセルを小さく置く
     const w = document.createElement("div"); w.className = "msg ai wait-box";
-    const t = document.createElement("span"); t.className = "wait-text"; t.textContent = "Claude が考えています…";
+    const t = document.createElement("span"); t.className = "wait-text"; t.textContent = `${aiName} が考えています…`;
     const c = document.createElement("button"); c.className = "wait-cancel"; c.type = "button"; c.textContent = "キャンセル";
     c.onclick = () => cancelChat(r, x);
     w.appendChild(t); w.appendChild(c); box.appendChild(w);
@@ -1889,7 +1994,7 @@ function pastChat(box, x) {
 // 同じ曲のまとまりで、この曲より前の版の会話（修正で新しい曲ができると、会話はその曲で始まり直すため、前の提案は前の版にある）
 function chainBefore(r, x) {
   const out = [];
-  try { for (const v of groupOf(rootKeyOf(r, x))) { if (v.x === x) break; out.push(...(v.x.chat || [])); } } catch (e) {}
+  try { for (const v of lineage(r, x)) { if (v.x === x) break; out.push(...(v.x.chat || [])); } } catch (e) {}
   return out;
 }
 // 今回足した・変えた行の印（new）がない返事（印を付ける前の返事）は、ひとつ前の提案に同じ行があるかで決める
@@ -1991,7 +2096,7 @@ function oldSplit(text) {
 // 曲のまとまり（最初の曲と、そこから直した曲）ごとに 1 つ。後から選んだ曲が優先。選んでいなければ、最初に作ったときの参考曲
 function chainRef(r, x) {
   let ref = null;
-  for (const v of groupOf(rootKeyOf(r, x))) {
+  for (const v of lineage(r, x)) {
     if (v.x.chatRef !== undefined) ref = v.x.chatRef;   // null = 取り消した
     else if (ref === null && !isEdit(v.run) && (v.run.settings.form || {}).reference)
       ref = {id: v.run.settings.form.reference, name: v.run.settings.form.reference_name || v.run.settings.form.reference,
@@ -2087,8 +2192,7 @@ async function runChat(r, x) {
   // 会話は、同じ曲のまとまり（最初の曲と、そこから修正してできた曲）の、前の曲での会話から全部つなげて渡す。
   // 2026-11-22: 修正で新しい曲ができると相談の欄が空から始まり、前の曲で頼んだ「レ#から始めて」が Claude に渡っていなかった
   const chain = [];
-  for (const v of groupOf(rootKeyOf(r, x))) { chain.push(...(v.x.chat || [])); if (v.x === x) break; }
-  if (!chain.length || !groupOf(rootKeyOf(r, x)).some(v => v.x === x)) chain.splice(0, chain.length, ...(x.chat || []));
+  for (const v of lineage(r, x)) chain.push(...(v.x.chat || []));
   // 返事待ち・送信待ち・キャンセルした文は、これまでの会話に入れない
   const history = chain.filter(m => !m.started && m.text && !m.pending && !m.queued && !m.cancelled)
     .map(m => ({role: m.role, text: m.text + (m.details && m.details.length ? "\n" + flat(m.details) : "")}));
@@ -2225,7 +2329,7 @@ async function requestEdit(r, x, m, requestText) {
   const resp = await fetch("/edit", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({request: asked || "修正", song_title: title, meta: x.meta, audio_b64: b64, ops: otherOps, summary: m.text,
       edit_root: rootKeyOf(r, x), edit_parent: keyOf(r, x), new_title: titleOp ? titleOp.title.trim() : "",
-      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), gpu, reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
+      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), gpu, n_songs: editCount(), reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
   const j = await resp.json();
   if (!resp.ok) { editErr(j.error || "作り直しを始められませんでした"); return; }
   x.chat = x.chat || [];

@@ -122,7 +122,7 @@ def main(job_path, out_dir, dry=False):
         t.add(os.path.join(HERE, "..", "app", "sing_speed.py"), arcname="sing_speed.py")
     payload = base64.b64encode(json.dumps({"code": base64.b64encode(buf.getvalue()).decode(), "jobs": jobs, "dry": dry}).encode()).decode()
     user = json.load(open(os.path.expanduser("~/.kaggle/kaggle.json")))["username"]
-    slug = "music-gen-" + time.strftime("%Y%m%d-%H%M%S")
+    slug = "music-generator-" + time.strftime("%Y%m%d-%H%M%S")
     ref = f"{user}/{slug}"
     pushed, stopping = [False], [False]
 
@@ -215,7 +215,7 @@ def main(job_path, out_dir, dry=False):
         if st != "COMPLETE":
             kaggle("kernels", "delete", ref, "-y")
         fail(f"Kaggle: {why}。\n" + ("\n".join(err) or logs))
-    files = results[0] if len(jobs) == 1 else merge(results)
+    files = results[0] if len(jobs) == 1 else merge(results, jobs[0]["mode"])
     for name, data in files.items():
         open(os.path.join(out_dir, name if name == "log.txt" else os.path.join("outputs", name)), "wb").write(data)
         say("保存:", name)

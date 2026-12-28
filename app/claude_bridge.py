@@ -45,7 +45,10 @@ def binary():
 
 def writer_name():
     """今、歌詞や修正の相談を受け持つ AI の名前（画面の表示用）"""
+    import ai_choice
     import llm_bridge
+    if ai_choice.current() != "claude":
+        return ai_choice.NAMES[ai_choice.current()]
     info = llm_bridge.summary()
     return info["name"] if info.get("set") else "Claude"
 
@@ -86,8 +89,25 @@ def cancel(key):
 
 def ask_json(system, prompt, schema, timeout=300, effort="medium", dev=False):
     """system と prompt を渡し、(schema の形の dict, 答えた AI の名前) を返す。
-    設定画面で API キーが設定されていれば、その AI（llm_bridge.py）を使う。なければこの Mac の Claude Code を使う"""
+    設定画面の「相談する AI」で ChatGPT か Gemini を選んでいれば、それを使う（ai_choice.py）。
+    app/llm_key.json があれば、その AI（llm_bridge.py）を使う。なければこの Mac の Claude Code を使う"""
+    import ai_choice
     import llm_bridge
+    ai = ai_choice.current()
+    if ai != "claude":
+        key = getattr(CANCEL, "key", None)
+
+        def started(p):
+            if key:
+                RUNNING[key] = p
+        try:
+            return ai_choice.ask_json(ai, system, prompt, schema, timeout=timeout, effort=effort,
+                                      cancelled=lambda: bool(key) and key in CANCELLED, started=started)
+        except llm_bridge.LLMError as e:
+            raise ClaudeError(str(e))
+        finally:
+            RUNNING.pop(key, None)
+            CANCELLED.discard(key)
     if llm_bridge.load():
         try:
             return llm_bridge.ask_json(system, prompt, schema, timeout=timeout)
@@ -827,6 +847,10 @@ DEV_TOOLS = "Read Edit Write Glob Grep Bash"
 
 
 def dev_enabled():
+    """アプリを直せるか。ソースコードを直すのは Claude だけ（ChatGPT・Gemini を選んでいる間は使わない）"""
+    import ai_choice
+    if ai_choice.current() != "claude":
+        return False
     try:
         return bool(json.load(open(DEV_FILE)).get("enabled"))
     except Exception:  # noqa: BLE001

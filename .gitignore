@@ -10,6 +10,8 @@ app/_refs/
 app/_align_cache/
 app/state.json
 app/llm_key.json
+app/gemini_key.json
+app/ai_choice.json
 __pycache__/
 *.pyc
 .DS_Store

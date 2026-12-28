@@ -2,7 +2,7 @@
 ブラウザのフォームで条件を入れる → Modal（クラウドの GPU）で YuE2 が曲を作る → 曲をブラウザ（IndexedDB）に保存する。
 できた曲には、修正の指示（「サビをもっと低く」など）を出せる。Modal で作り直し、一部分だけの修正なら元の曲に差し替える。
 サーバーは、ブラウザが曲を受け取るまでの間だけ app/_inbox/ に一時的に預かり、受け取ったら消す。
-起動: music-gen/曲生成アプリ.command をダブルクリック（または .venv311/bin/python app/server.py）
+起動: music-generator/曲生成アプリ.command をダブルクリック（または .venv311/bin/python app/server.py）
 画面（index.html）と処理（API）の両方を、この FastAPI のサーバー1つで担当する。
 """
 import glob, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, webbrowser
@@ -248,7 +248,7 @@ class Cancelled(Exception):
 
 def run_modal_sync(job, timeout=1800):
     """Modal で job を動かして、終わるまで待ち、出てきたファイルの {名前: 中身} を返す（短い処理用）"""
-    tmp = tempfile.mkdtemp(prefix="music-gen-")
+    tmp = tempfile.mkdtemp(prefix="music-generator-")
     try:
         jp = os.path.join(tmp, "job.json")
         json.dump(job, open(jp, "w"), ensure_ascii=False)
@@ -299,7 +299,7 @@ def align_audio(path, lyrics, abc=None):
     # 原因を調べられるように、曲の音声・歌詞・途中の結果を、このプロジェクトの外の一時フォルダに残す
     # （/tmp は Mac が自動で片付ける。ブラウザの中にしかない曲を、私が調べられるようにするため）
     try:
-        d = os.path.join(tempfile.gettempdir(), "music-gen-align", time.strftime("%Y%m%d-%H%M%S"))
+        d = os.path.join(tempfile.gettempdir(), "music-generator-align", time.strftime("%Y%m%d-%H%M%S"))
         os.makedirs(d, exist_ok=True)
         shutil.copy(path, os.path.join(d, "song.mp3"))
         open(os.path.join(d, "lyrics.txt"), "w").write(lyrics)
@@ -666,24 +666,43 @@ def take_edit(out_dir, folder):
         if f.startswith("edit_try") and f.endswith((".json", ".mp3")):
             os.makedirs(keep, exist_ok=True)
             shutil.copy(os.path.join(out_dir, f), os.path.join(keep, f))
-    if not res.get("ok"):
-        return
+    cases = res.get("cases") or [res]   # 作る案が 2 つ以上なら、案ごとの結果（worker/modal_yue2.py の merge_edit）
+    for c in cases:
+        if c.get("ok"):
+            try:
+                take_edit_one(c, out_dir, folder, c.get("case"))
+            except Exception as e:  # noqa: BLE001  1 案の取り込みに失敗しても、ほかの案の曲は渡す
+                if not res.get("cases"):
+                    raise
+                c.update(ok=False, error="曲を取り込めませんでした: " + str(e)[:200])
+    for f in ("original.mp3", "orig_timing.json"):
+        if os.path.exists(os.path.join(folder, f)):
+            os.remove(os.path.join(folder, f))
+    if res.get("cases"):
+        fails = [f"{c['case']}案目: {c.get('error') or c.get('reason') or '判定に落ちました'}" for c in cases if not c.get("ok")]
+        res.update(ok=len(fails) < len(cases), case_fails=fails)
+        if not res["ok"]:
+            res["reason"] = "\n".join(fails)
+    json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+
+
+def take_edit_one(res, out_dir, folder, case=None):
+    """作り直した 1 案を取り込む。渡せなければ res を ok=False にし、理由を error に入れる"""
+    pre = f"{case}案目_" if case else ""
     meta = json.load(open(os.path.join(out_dir, res["name"] + ".json")))
     new = os.path.join(out_dir, res["name"] + ".mp3")
     if meta.get("bgm"):
-        name = f"修正版_BGM_{key_label(meta.get('key'), meta.get('scale'))}_BPM{meta.get('bpm')}"
+        name = f"{pre}修正版_BGM_{key_label(meta.get('key'), meta.get('scale'))}_BPM{meta.get('bpm')}"
         orig = os.path.join(folder, "original.mp3")
         if meta.get("keep_sec"):   # その秒より前は元の曲の音のまま、先だけを作り直した曲にする
             try:
                 meta["join_match"] = round(splice.join_from(orig, new, meta["keep_sec"], os.path.join(folder, name + ".flac")), 3)
             except splice.SpliceError as e:
                 res.update(ok=False, error="作り直した所を元の曲につなげられませんでした: " + str(e))
-                json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
-                os.remove(orig)
                 return
         else:
             shutil.move(new, os.path.join(folder, name + ".mp3"))
-        os.remove(orig)
+        meta["case"] = case
         json.dump(meta, open(os.path.join(folder, name + ".json"), "w"), ensure_ascii=False, indent=1)
         return
     # 歌い出しの高さは合っていて拍だけが違う言葉は、Mac の上で、その言葉の声だけを指定の拍へ動かして直す（worker/beat_fix.py。Modal は使わない）
@@ -693,7 +712,6 @@ def take_edit(out_dir, folder):
         res.update(ok=False, error="歌い出しが指定どおりにならなかったので、曲は渡しません:\n" + "\n".join(
             f"・{r_.get('区切り')}の「{r_.get('言葉')}」: 高さ {r_.get('高さ', '-')}" + (f"（指定 {r_.get('指定の高さ')}）" if r_.get("指定の高さ") else "")
             + (f"・{r_.get('拍') or '-'}（指定 {r_.get('指定の拍')}）" if r_.get("指定の拍") else "") for r_ in left0))
-        json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
         return
     # 2026-11-27: 出来上がった音をアプリが書き換える直しはしない（ユーザーの判断）。下は使わない
     if False and any(not r.get("合った") and r.get("_pitch_ok") for r in (meta.get("entry_check") or [])):
@@ -712,19 +730,16 @@ def take_edit(out_dir, folder):
                 base_ = (res.get("summary") or "").split("（歌い始めのうち")[0]
                 res["summary"] = base_ + ("（" + note_ + "）" if note_ else "")
                 res["entry_note"] = note_
-                json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
                 if left_:
                     # 拍を直しきれなかった所があれば、曲は渡さない（2026-11-26: 指定どおりでない曲は渡さない）
                     res.update(ok=False, error="歌い出しの拍を直しきれなかったので、曲は渡しません:\n" + "\n".join(
                         f"・{r_.get('区切り')}の「{r_.get('言葉')}」: {r_.get('拍', '-')}（指定 {r_.get('指定の拍', '-')}）" for r_ in left_))
-                    json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
                     return
         except Exception as e:  # noqa: BLE001
             # 直せなかったら、指定どおりでない曲は渡さない
             res.update(ok=False, error="歌い出しの拍を直せなかったので、曲は渡しません: " + str(e)[:300])
-            json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
             return
-    name = f"修正版_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
+    name = f"{pre}修正版_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
     dst = os.path.join(folder, name + ".mp3")
     orig = os.path.join(folder, "original.mp3")
     secs = meta.get("splice_sections")
@@ -738,10 +753,8 @@ def take_edit(out_dir, folder):
         except splice.SpliceError as e:
             # 黙って曲全体の作り直しを渡したりせず、失敗として知らせる
             res.update(ok=False, error="修正した部分だけを元の曲に差し替えられませんでした: " + str(e))
-            json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
-            for f in (orig, tpath, dst):
-                if os.path.exists(f):
-                    os.remove(f)
+            if os.path.exists(dst):
+                os.remove(dst)
             return
         meta["splice_offset"], meta["splice_used"] = r["offset"], r["sections"]
         meta["spliced"] = True
@@ -754,9 +767,7 @@ def take_edit(out_dir, folder):
     else:
         shutil.move(new, dst)
         meta["spliced"] = False
-    for f in (orig, os.path.join(folder, "orig_timing.json")):
-        if os.path.exists(f):
-            os.remove(f)
+    meta["case"] = case
     json.dump(meta, open(os.path.join(folder, name + ".json"), "w"), ensure_ascii=False, indent=1)
 
 
@@ -774,7 +785,7 @@ def list_runs():
         except Exception:  # noqa: BLE001
             info = {}
         songs = []
-        for f in sorted(os.listdir(d)):
+        for f in sorted(os.listdir(d), key=lambda f: (int((re.match(r"\d+", f) or [0])[0]), f)):   # 10 案目が 2 案目より前に来ないように、番号の順
             if f.endswith((".mp3", ".flac")) and f != "original.mp3":
                 meta = {}
                 if os.path.exists(os.path.join(d, os.path.splitext(f)[0] + ".json")):
@@ -831,6 +842,7 @@ class EditForm(BaseModel):
     edit_root: str = ""    # 最初の曲（「回の id/曲のファイル名」）。修正した曲は、画面ではこの曲と同じ所の下に並べる
     edit_parent: str = ""  # 直接の元になった曲（同じ書き方）
     new_title: str = ""    # 相談でタイトルも変えたときの、新しいタイトル
+    n_songs: int = 1       # 作る案の数（1〜10）。案ごとに GPU を 1 台使い、同時に作る
     summarized: bool = False   # request が、これまでの指示を Claude が要約したものか
     cfg_scale: float | None = None   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20）。なければ元の曲と同じ強さ
     reference: str = ""    # 相談の欄で選んだ参考曲の番号。あれば、その参考曲の音域で書き直しを確かめる
@@ -878,6 +890,7 @@ def modal_cost_estimate(mode: str = "generate", n_songs: int = 1, prompt: str = 
 class ModalCostEditForm(BaseModel):
     gpu: str = "modal"
     bgm: bool = False
+    n_songs: int = 1
     ops: list = []
     abc: str = ""
 
@@ -887,7 +900,8 @@ def modal_cost_edit(body: ModalCostEditForm):
     """Modal の料金の見積もり（見積もりの付いていない、前からある修正の提案に、画面を開いたときに付ける）"""
     if body.gpu == "kaggle":
         return kaggle_cost()
-    return modal_cost.estimate("bgm") if body.bgm else modal_cost.estimate("edit", body.ops, body.abc or None)
+    n = max(1, min(10, body.n_songs))
+    return modal_cost.estimate("bgm", n_songs=n) if body.bgm else modal_cost.estimate("edit", body.ops, body.abc or None, n_songs=n)
 
 
 @api.get("/capabilities")
@@ -1164,8 +1178,30 @@ def song_title(body: TitleForm):
 @api.get("/llm")
 def llm_get():
     """歌詞を書く・修正を相談する AI の設定の状態（キーは一部だけ）"""
-    import llm_bridge
-    return dict(llm_bridge.summary(), default="Claude（この Mac の Claude Code）")
+    import ai_choice
+    return dict(ai_choice.status(), name=claude_bridge.writer_name())
+
+
+class LLMForm(BaseModel):
+    ai: str
+    key: str = ""             # Gemini の API キー（入れたときだけ。確かめてから保存する）
+    clear_key: bool = False   # 保存した Gemini のキーを消す
+
+
+@api.post("/llm")
+def llm_set(body: LLMForm):
+    """設定画面の「相談する AI」（Claude / ChatGPT / Gemini）を切り替える"""
+    import ai_choice
+    try:
+        if body.clear_key:
+            ai_choice.clear_gemini()
+        else:
+            if body.ai == "gemini" and body.key.strip():
+                ai_choice.save_gemini(body.key)
+            ai_choice.choose(body.ai)
+    except ai_choice.LLMError as e:
+        return error(400, str(e))
+    return llm_get()
 
 
 @api.post("/align")
@@ -1173,7 +1209,7 @@ def align(body: AlignForm):
     """今ある曲の歌詞の時間を合わせる（1〜3分かかる。終わるまで返事を待たせる）"""
     import base64
     form = body.model_dump()
-    tmp = tempfile.mkdtemp(prefix="music-gen-")
+    tmp = tempfile.mkdtemp(prefix="music-generator-")
     try:
         p = os.path.join(tmp, "song.mp3")
         open(p, "wb").write(base64.b64decode(form["audio_b64"]))
@@ -1315,7 +1351,7 @@ def video_start(body: VideoForm):
     video_jobs[vid] = {"progress": 0.0, "done": False}
 
     def work():
-        tmp = tempfile.mkdtemp(prefix="music-gen-video-")
+        tmp = tempfile.mkdtemp(prefix="music-generator-video-")
         try:
             a = os.path.join(tmp, "audio")
             open(a, "wb").write(audio)
@@ -1487,13 +1523,13 @@ def edit(body: EditForm):
     if meta.get("section_keys") and any(isinstance(o, dict) and (o.get("type") == "rewrite" or (o.get("type") == "new_melody" and o.get("sections"))) for o in ops):
         shutil.rmtree(folder, ignore_errors=True)
         return error(400, NO_REWRITE)
-    job = {"mode": "edit", "request": form["request"].strip(), "song": keep, "max_tries": EDIT_TRIES,
+    job = {"mode": "edit", "request": form["request"].strip(), "song": keep, "max_tries": EDIT_TRIES, "n_songs": max(1, min(10, form["n_songs"])),
            "ops": ops, "summary": form["summary"], "gpu": "kaggle" if form["gpu"] == "kaggle" else "modal"}
     if meta.get("bgm"):   # 歌のない曲。worker/yue2_job.py の edit_bgm が直す
         job.update(bgm=True, max_tries=TRIES_PER_SONG)
         keep.update({k: meta.get(k) for k in ("synth",) + (("tokens",) if any(o.get("type") == "from" for o in ops) else ())})
     try:
-        job["modal_cost_estimate"] = modal_cost.estimate("bgm") if meta.get("bgm") else modal_cost.estimate("edit", ops, keep.get("abc"))   # Modal の料金の見積もり
+        job["modal_cost_estimate"] = modal_cost.estimate("bgm", n_songs=job["n_songs"]) if meta.get("bgm") else modal_cost.estimate("edit", ops, keep.get("abc"), n_songs=job["n_songs"])   # Modal の料金の見積もり
     except Exception:  # noqa: BLE001
         pass
     settings = {"form": {"prompt": meta.get("description", ""), "edit_request": form["request"].strip(),
