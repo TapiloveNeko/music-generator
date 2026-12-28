@@ -17,8 +17,8 @@ import modal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WHEEL = "https://huggingface.co/m-a-p/YuE2-3B/resolve/main/yue2_infer-0.1.5-py3-none-any.whl"
-FILES = ["check_song.py", "vocal_check.py", "abc_tools.py", "abc_edit.py", "abc_chords.py", "llm.py", "align.py", "yue2_job.py",
-         "yomi.py", "yomi_jmdict.tsv.gz", "yomi_jmdict_LICENSE.txt"]
+FILES = ["check_song.py", "vocal_check.py", "keyjudge.py", "key_analysis.py", "fastviterbi.py", "sections.py", "lyricmora.py", "abc_tools.py", "abc_edit.py", "abc_chords.py", "section_keys.py", "speed_frame.py", "bgm_score.py", "llm.py", "align.py", "yue2_job.py",
+         "yomi.py", "yomi_jmdict.tsv.gz", "yomi_jmdict_LICENSE.txt", "rmvpe.py", "vocal_pitch.py"]
 GPU = os.environ.get("MODAL_GPU", "L40S")
 
 image = (
@@ -26,10 +26,16 @@ image = (
     .apt_install("ffmpeg", "libsndfile1")
     .pip_install(WHEEL, "essentia==2.1b6.dev1389", "demucs==4.1.0", "torchaudio==2.10.0", "bitsandbytes", "stable-ts==2.19.1", "openai-whisper==20250625", "librosa==0.11.0")
     # 声の判定に使う Demucs のモデルも、イメージに入れておく
-    .run_commands("python -c \"from demucs.pretrained import get_model; get_model('htdemucs')\"")
+    .run_commands("python -c \"from demucs.pretrained import get_model; get_model('htdemucs'); get_model('htdemucs_6s')\"")
+    # 歌声だけのキーの判定に使う、歌声の高さを読むモデル（RMVPE）もイメージに入れておく
+    .run_commands("python -c \"from huggingface_hub import hf_hub_download; hf_hub_download('lj1995/VoiceConversionWebUI', 'rmvpe.pt')\"")
+    # 曲の構成の推定で、A・B メロの境目を休符と小節の頭の前の弱起で決めるための、拍と小節の頭を取るモデル（beat_this。2026-12-12）
+    .pip_install("beat_this @ https://github.com/CPJKU/beat_this/archive/main.zip")
+    .run_commands("python -c \"from beat_this.inference import load_checkpoint; load_checkpoint('final0')\"")
 )
 for f in FILES:
     image = image.add_local_file(os.path.join(HERE, f), f"/root/ace/{f}")
+image = image.add_local_file(os.path.join(HERE, "..", "app", "sing_speed.py"), "/root/ace/sing_speed.py")   # 歌詞の音の数え方（speed_frame.py が使う）
 
 models = modal.Volume.from_name("music-gen-models", create_if_missing=True)
 app = modal.App("music-gen-yue2", image=image)

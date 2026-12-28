@@ -38,7 +38,10 @@ GENERATE_TRIES = 3            # 新しく作るとき、1 曲につき作る回�
 DEFAULTS = {
     "overhead_sec": 60,          # Modal の起動・AI の読み込み（ログの「全体」に入らない分を含む）
     "generate_try_sec": 150,     # 新しく作るとき、1 回作る（楽譜・音・判定）時間
+    "generate_keys_sec": 265,    # 区切りごとにキーを変えるとき、1 回作る時間（楽譜を 24 通りずつ書かせる分が約 115 秒。2026-12-25 の 10 曲）
+    "generate_keys_pass": 0.7,   # 区切りごとにキーを変えるとき、1 回で通る確率（同じ 10 曲中 7 曲）
     "generate_pass": 0.7,        # 新しく作るとき、1 回でキー・BPM の判定に通る確率
+    "bgm_sec": 100,              # BGM を 1 曲作る時間（2026-12-27 の試し作りからの目安。記録がたまると実際の時間に近づく）
     "edit_base_sec": 250,        # 直すとき、作り直しの分を除いた時間（楽譜の書き直し・曲の最後まで作る・最後の確かめ）
     "step_sec_a": 15.0,          # 歌い出しの作り直し 1 回の時間 = a + b × 歌い出しの位置（秒）
     "step_sec_b": 0.25,
@@ -70,9 +73,14 @@ def model():
     """見積もりに使う数字（最初の値に、記録の実際の値を混ぜたもの）"""
     rs = _records()
     m = json.loads(json.dumps(DEFAULTS))
-    gen = [r for r in rs if r.get("mode") == "generate" and r.get("gpu_sec")]
+    gen_all = [r for r in rs if r.get("mode") == "generate" and r.get("gpu_sec")]
+    gen = [r for r in gen_all if not r.get("section_keys")]
+    gk = [r for r in gen_all if r.get("section_keys")]
+    m["generate_keys_sec"] = _blend(DEFAULTS["generate_keys_sec"], [r["gpu_sec"] / max(1, r.get("tries") or 1) for r in gk])
+    m["generate_keys_pass"] = _blend(DEFAULTS["generate_keys_pass"], [r.get("passed", 0) / max(1, r.get("tries") or 1) for r in gk])
     m["generate_try_sec"] = _blend(DEFAULTS["generate_try_sec"], [r["gpu_sec"] / max(1, r.get("tries") or 1) for r in gen])
     m["generate_pass"] = _blend(DEFAULTS["generate_pass"], [r.get("passed", 0) / max(1, r.get("tries") or 1) for r in gen])
+    m["bgm_sec"] = _blend(DEFAULTS["bgm_sec"], [r["gpu_sec"] / max(1, r.get("songs") or 1) for r in rs if r.get("mode") == "bgm" and r.get("gpu_sec")])
     ed = [r for r in rs if r.get("mode") == "edit" and r.get("gpu_sec")]
     m["edit_base_sec"] = _blend(DEFAULTS["edit_base_sec"], [r["gpu_sec"] - sum(a.get("sec", 0) for a in r.get("steps", [])) for r in ed])
     steps = [a for r in ed for a in r.get("steps", []) if a.get("sec")]
@@ -112,9 +120,13 @@ def entries(ops, abc):
     return [("both" if k == {"pitch", "beat"} else next(iter(k)), float(starts.get(i, 0.0))) for i, k in sorted(t.items())]
 
 
-def estimate(mode, ops=None, abc=None, n_songs=1, sims=4000):
+def estimate(mode, ops=None, abc=None, n_songs=1, sims=4000, section_keys=False):
     """{目安・運が悪いとき・失敗する確率・文}。mode: generate（新しく作る）か edit（直す）"""
     m = model()
+    if mode == "bgm":
+        mid = max(1, int(n_songs)) * (m["overhead_sec"] + m["bgm_sec"]) * GPU_USD_PER_SEC * OTHER_FACTOR   # 案ごとに GPU を 1 台使う
+        return {"mid": round(mid, 3), "p90": round(mid * 2, 3), "fail_prob": 0.0, "entries": 0, "text": f"Modal の料金: およそ {mid:.2f} ドル"}
+    try_sec, try_pass = (m["generate_keys_sec"], m["generate_keys_pass"]) if section_keys else (m["generate_try_sec"], m["generate_pass"])
     usd = lambda sec: sec * GPU_USD_PER_SEC * OTHER_FACTOR
     rng = random.Random(0)
     costs, fails = [], 0
@@ -124,8 +136,8 @@ def estimate(mode, ops=None, abc=None, n_songs=1, sims=4000):
         if mode == "generate":
             for _s in range(max(1, int(n_songs))):
                 for _t in range(GENERATE_TRIES):
-                    sec += m["generate_try_sec"]
-                    if rng.random() < m["generate_pass"]:
+                    sec += try_sec
+                    if rng.random() < try_pass:
                         break
         else:
             sec += m["edit_base_sec"]
@@ -158,12 +170,15 @@ def record_run(folder, job, client_log_text, ok):
     log_p = os.path.join(LOGS, name + ".txt")
     log = open(log_p, errors="replace").read() if os.path.exists(log_p) else ""
     m_ = re.findall(r"全体 (\d+)秒", log)
-    rec = {"name": name, "mode": job.get("mode"), "at": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": bool(ok),
+    rec = {"name": name, "mode": "bgm" if job.get("bgm") else job.get("mode"), "at": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": bool(ok),
            "estimate": job.get("modal_cost_estimate"), "gpu_sec": int(m_[-1]) if m_ else None,
            "app_ids": sorted(set(re.findall(r"\bap-[A-Za-z0-9]{10,}\b", client_log_text or ""))), "billed_usd": None}
     if rec["gpu_sec"]:
         rec["log_usd"] = round((rec["gpu_sec"] + DEFAULTS["overhead_sec"]) * GPU_USD_PER_SEC * OTHER_FACTOR, 4)
-    if rec["mode"] == "generate":
+    if rec["mode"] == "bgm":
+        rec["songs"] = int(job.get("n_songs") or 1)
+    elif rec["mode"] == "generate":
+        rec["section_keys"] = bool(job.get("section_keys") or job.get("speed_plan"))   # 楽譜を 24 通りずつ書かせる回（転調・早口・ゆったり）
         # ログの「曲1（1回目）合格: …」「曲1（2回目）不合格: …」の行を数える
         rec["tries"] = len(re.findall(r"^曲\d+（\d+回目）(?:合格|不合格)", log, flags=re.M)) or None
         rec["passed"] = len(re.findall(r"^曲\d+（\d+回目）合格", log, flags=re.M))

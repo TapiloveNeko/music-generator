@@ -31,6 +31,9 @@ sys.dont_write_bytecode = True  # __pycache__ を作らない
 sys.path.insert(0, APP)
 import splice  # noqa: E402
 import claude_bridge  # noqa: E402
+import orders  # noqa: E402  頼んだことが YuE2 への指示文に入っているかを調べる
+import key_plan  # noqa: E402
+import kaggle_yue2  # noqa: E402  Kaggle の無料枠の残りを聞く・Kaggle で動かす（設定で選んだとき）
 import modal_cost  # noqa: E402  Modal の料金の見積もり（Modal を使わなくなったら、この行と「modal_cost」の行を消す）
 sys.path.insert(0, WORKER)
 import abc_edit  # noqa: E402
@@ -92,6 +95,7 @@ def strip_spans(text, spans):
         for i in range(a, b):
             keep[i] = False
     out = "".join(c for c, k in zip(text, keep) if k)
+    out = re.sub(r"[（(「]\s*[」)）]", "", out)            # 「（）」→ なし
     out = re.sub(r"\s+([,、。.])", r"\1", out)          # 「rock , male」→「rock, male」
     out = re.sub(r"([,、])(?:\s*[,、])+", r"\1", out)   # 「、、」→「、」
     out = re.sub(r"[,、]\s*([。.])", r"\1", out)         # 「、。」→「。」
@@ -113,14 +117,16 @@ def parse_prompt(text):
         spans.append(m.span())
         shift = 1 if m.group(1) == "嬰" else -1 if m.group(1) == "変" else 0
         keys.append(((LETTER[JP_LETTER[m.group(2)]] + shift) % 12, "major" if m.group(3) == "長調" else "minor"))
-    bpms = []
+    bpms, bpm_spans = [], []
     for p in BPM_PATTERNS:
         for m in p.finditer(text):
             bpms.append(int(m.group(1)))
-            spans.append(m.span())
+            bpm_spans.append(m.span())
     warnings = []
-    if len(set(keys)) > 1:
-        warnings.append("キーが複数書かれています。最初に書かれた " + " / ".join(f"{DISPLAY[t]} {'メジャー' if sc == 'major' else 'マイナー'}" for t, sc in dict.fromkeys(keys)) + " のうち先頭のものを使います。")
+    # 区切りごとのキー（2026-12-25）。どの区切りがどのキーか決められなければ KeyPlanError
+    kp = key_plan.read(text, [(a, b, k) for (a, b), k in zip(spans, keys)])
+    spans = kp["spans"] or spans
+    keys = [kp["main"]] if kp["main"] else keys
     if not keys and KEY_NO_SCALE.search(text):
         warnings.append("キーの主音は書かれていますが、メジャーかマイナーかが分かりません（例:「Gメジャー」「Eマイナー」「Em」）。キーは指定なしとして扱います。")
     bpm = None
@@ -132,8 +138,9 @@ def parse_prompt(text):
             warnings.append(f"BPM {bpm} は対応範囲（60〜200）の外なので、BPMは指定なしとして扱います。")
             bpm = None
     tonic, scale = keys[0] if keys else (None, None)
-    return {"tonic": tonic, "scale": scale, "bpm": bpm, "caption": strip_spans(text, spans),
-            "key_text": f"{DISPLAY[tonic]} {'メジャー' if scale == 'major' else 'マイナー'}" if keys else None,
+    return {"tonic": tonic, "scale": scale, "bpm": bpm, "caption": strip_spans(text, spans + bpm_spans),
+            "section_keys": kp["plan"],   # {区切り: (主音の番号, major/minor)} か None
+            "key_text": key_plan.text_of(kp["plan"], keys[0], lambda k: f"{DISPLAY[k[0]]} {'メジャー' if k[1] == 'major' else 'マイナー'}") if keys else None,
             "warnings": warnings}
 
 
@@ -168,7 +175,36 @@ def convert_lyrics(text):
     return "\n".join(out)
 
 
+def make_bgm_job(form):
+    """歌のない曲（BGM）の依頼。キーと BPM は、書かれていなければ曲調の指示と一緒に Claude が選ぶ（run_job）"""
+    p = parse_prompt(form["prompt"])
+    if p["section_keys"]:
+        raise ValueError("BGM では、キーは 1 つだけ書いてください")
+    key = (ABC_MINOR if p["scale"] == "minor" else ABC_MAJOR)[p["tonic"]] if p["tonic"] is not None else None
+    title = re.split(r"[。、,.\n]", (p["caption"] or form["prompt"]).strip())[0].strip()[:30]
+    return {"mode": "generate", "bgm": True, "title": title or "BGM", "description": p["caption"] or form["prompt"],
+            "key": key, "scale": p["scale"] or "major", "bpm": p["bpm"], "n_songs": max(1, min(10, int(form["n_songs"]))),
+            "max_tries": TRIES_PER_SONG, "auto_lyrics": False, "lyrics": "",
+            "cfg_scale": max(0.0, min(20.0, round(float(form.get("cfg_scale", 1.0)), 1)))}, p
+
+
+def write_bgm_style(job):
+    """BGM の曲調の指示を Claude に書かせて job に入れる。キー・BPM の指定がなければ、Claude が選んだものを使う"""
+    fixed = []
+    if job["key"]:
+        fixed.append(f"キーは {job['key']} {job['scale']} に決まっています。")
+    if job["bpm"]:
+        fixed.append(f"BPM は {job['bpm']} に決まっています。")
+    got, writer, req, table = claude_bridge.write_bgm(job["description"], "".join(fixed))
+    if not job["key"]:
+        job["key"], job["scale"] = got["key"], got["scale"]
+    job["bpm"] = job["bpm"] or got["bpm"]
+    job.update(style=got["style"], writer=writer, writer_request=req, writer_output=got, orders=table)
+
+
 def make_job(form):
+    if form.get("kind") == "bgm":
+        return make_bgm_job(form)
     p = parse_prompt(form["prompt"])
     n_songs = max(1, min(10, int(form["n_songs"])))
     auto_lyrics = bool(form.get("auto_lyrics"))
@@ -177,12 +213,20 @@ def make_job(form):
         key = (ABC_MINOR if p["scale"] == "minor" else ABC_MAJOR)[p["tonic"]]
     job = {
         "mode": "generate",
-        "description": p["caption"] or form["prompt"],   # 曲調の指示と歌詞おまかせのもと（キーと BPM は取り除いてある）
+        "description": p["caption"] or ("" if p["section_keys"] else form["prompt"]),   # 曲調の指示と歌詞おまかせのもと（キーと BPM は取り除いてある）
         "key": key, "scale": p["scale"] or "major", "bpm": p["bpm"],
         "n_songs": n_songs, "max_tries": TRIES_PER_SONG,
         "auto_lyrics": auto_lyrics,
         "lyrics": "" if auto_lyrics else convert_lyrics(form["lyrics"]),
     }
+    if p["section_keys"]:   # 楽譜に書くキーの名前にする（section_keys.py の plan）
+        if not p["bpm"]:
+            raise ValueError("区切りごとにキーを変えるときは、BPMも書いてください（例: BPM125）")
+        job["section_keys"] = {n: ABC_MINOR[t] + "m" if sc == "minor" else ABC_MAJOR[t] for n, (t, sc) in p["section_keys"].items()}
+        if not auto_lyrics and job["lyrics"].strip():
+            no = key_plan.missing(job["section_keys"], job["key"] + ("m" if job["scale"] == "minor" else ""), job["lyrics"])
+            if no:
+                raise ValueError(f"キーを指定した{'・'.join(no)}が、歌詞にありません。歌詞に「{no[0]}」の見出しを入れてください")
     cfg = form.get("cfg_scale")
     job["cfg_scale"] = 1.0 if cfg is None else max(0.0, min(20.0, round(float(cfg), 1)))   # 設定（右上の ⚙）の「YuE2 への指示の強さ」（0〜20、初期値 1.0）
     if form.get("melody_shift"):
@@ -302,6 +346,10 @@ def add_readings(job):
 
 
 def pid_alive(pid):
+    try:   # 終わった子プロセスを片付ける（片付けないと、終わっていても動いているように見える）
+        os.waitpid(pid, os.WNOHANG)
+    except OSError:
+        pass
     try:
         os.kill(pid, 0)
         return True
@@ -326,6 +374,28 @@ def analyze_reference(path, bpm, quiet=False):
         raise RuntimeError("参考曲を分析できませんでした:\n" + "".join(tail[-8:]))
     d = os.path.join(REFS, ref_pipeline.file_id(path))
     return json.load(open(os.path.join(d, "analysis.json"))), open(os.path.join(d, "summary.txt")).read()
+
+
+KAGGLE_PHASE = {"queued": "Kaggle の順番待ち（GPU が空くのを待っています）", "preparing": "Kaggle で準備中", "running": "Kaggle で作曲中"}
+
+
+def kaggle_phase(path):
+    try:
+        got = re.findall(r"^【状態】(\w+)", open(path, encoding="utf-8", errors="replace").read(), re.M)
+    except OSError:
+        return None
+    return KAGGLE_PHASE.get(got[-1]) if got else None
+
+
+_QUOTA = {"at": 0.0, "h": None}
+
+
+def kaggle_cost():
+    """Kaggle を選んでいるとき、料金の代わりに出す文（無料枠の残り。5 分は同じ値を使う）"""
+    if time.time() - _QUOTA["at"] > 300:
+        _QUOTA.update(at=time.time(), h=kaggle_yue2.quota_left())
+    h = _QUOTA["h"]
+    return {"text": "Kaggle の無料枠: " + (f"今週の残り {h:.1f} 時間" if h is not None else "残りを確かめられませんでした")}
 
 
 def progress_lines(path):
@@ -381,9 +451,12 @@ def run_job(job, folder, resume=False):
     try:
         if not resume:
             if job["mode"] == "generate" and not job.get("style"):
-                # 曲調の指示と（おまかせなら）歌詞を、Claude が書く。だめなら GPU 側の Qwen が書く
-                set_state(phase=f"{claude_bridge.writer_name()} が曲調の指示と歌詞を書いています", detail="")
+                # 曲調の指示と（おまかせなら）歌詞を、Claude が書く。だめなら曲を作らずに止める
+                what = "曲調の指示" if job.get("bgm") else "曲調の指示と歌詞"
+                set_state(phase=f"{claude_bridge.writer_name()} が{what}を書いています", detail="")
                 try:
+                    if job.get("bgm"):
+                        write_bgm_style(job)
                     if job.get("reference") and not job.get("reference_summary"):
                         set_state(phase="参考曲を分析しています", detail="")
                         ana, job["reference_summary"] = analyze_reference(os.path.join(REF_UPLOADS, job["reference"]), job.get("bpm"))
@@ -400,30 +473,41 @@ def run_job(job, folder, resume=False):
                         if state.get("cancel_requested"):
                             raise Cancelled()
                         set_state(phase=f"{claude_bridge.writer_name()} が曲調の指示と歌詞を書いています", detail="")
-                    style, lyrics, writer, req = claude_bridge.write_song(job["description"], job["n_songs"], job.get("auto_lyrics"),
-                                                                          reference=job.get("reference_summary"))
-                    job["writer_request"] = req
-                    job["writer_output"] = {"style": style, "lyrics": lyrics}
-                    job["style"] = style
-                    if lyrics:
-                        job["lyrics_list"] = lyrics
-                    job["writer"] = writer   # 答えた AI の名前（返事に付いてきたモデル名）
+                    if not job.get("bgm"):
+                        style, lyrics, writer, req, table = claude_bridge.write_song(job["description"], job["n_songs"], job.get("auto_lyrics"),
+                                                                              reference=job.get("reference_summary"), sections=job.get("section_keys"),
+                                                                              speed=job.get("speed_plan"), bpm=job.get("bpm"))
+                        if job.get("section_keys"):   # キーを指定した区切りが、書かせた歌詞にあるか（なければ、料金がかかる前に止める）
+                            main = job["key"] + ("m" if job["scale"] == "minor" else "")
+                            no = sorted({x for l in lyrics for x in key_plan.missing(job["section_keys"], main, l)})
+                            if no:
+                                raise RuntimeError(f"キーを指定した{'・'.join(no)}が、AI の書いた歌詞に入らなかったので、曲を作るのをやめました（Modal の料金はかかっていません）")
+                        job["writer_request"] = req
+                        job["orders"] = table   # ご指示と、YuE2 に渡す英語の対応（画面に出す）
+                        job["writer_output"] = {"style": style, "lyrics": lyrics}
+                        job["style"] = style
+                        if lyrics:
+                            job["lyrics_list"] = lyrics
+                        job["writer"] = writer   # 答えた AI の名前（返事に付いてきたモデル名）
                 except claude_bridge.ClaudeError as e:
-                    job["writer"] = "Qwen（Claude を使えなかったため: " + str(e)[:200] + "）"
+                    # 2026-12-25: 前は GPU 側の Qwen に書かせて続けていた。指示が入ったか確かめていない文で曲を作らないよう、ここで止める
+                    raise RuntimeError(what + "を書く AI を使えなかったので、曲を作るのをやめました（Modal の料金はかかっていません）: " + str(e)[:200])
                 if state.get("cancel_requested"):
                     raise Cancelled()
-            add_readings(job)
-            set_state(phase="Modal に送っています", detail="")
+            if not job.get("bgm"):
+                add_readings(job)
+            where = "Kaggle" if job.get("gpu") == "kaggle" else "Modal"
+            set_state(phase=f"{where} に送っています", detail="")
             os.makedirs(tmp, exist_ok=True)
             jp = os.path.join(tmp, "job.json")
             json.dump(job, open(jp, "w"), ensure_ascii=False)
             # Modal に渡した内容（楽譜・歌詞・修正の操作）も残す。曲の情報はブラウザの中にしかないため、失敗したときに同じ内容で確かめ直せるように
             os.makedirs(LOGS, exist_ok=True)
             json.dump(job, open(os.path.join(LOGS, os.path.basename(folder) + ".job.json"), "w"), ensure_ascii=False)
-            p = subprocess.Popen([sys.executable, os.path.join(WORKER, "modal_yue2.py"), jp, tmp],
+            p = subprocess.Popen([sys.executable, os.path.join(WORKER, "kaggle_yue2.py" if where == "Kaggle" else "modal_yue2.py"), jp, tmp],
                                  stdout=open(os.path.join(tmp, "client.log"), "w"), stderr=subprocess.STDOUT,
                                  start_new_session=True, cwd=WORKER)
-            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Modal で作曲中")
+            set_state(pid=p.pid, pushed_at=time.time(), running_at=time.time(), phase="Kaggle に送っています" if where == "Kaggle" else "Modal で作曲中")
         pid = state["pid"]
         while pid_alive(pid):
             if state.get("cancel_requested"):
@@ -437,12 +521,12 @@ def run_job(job, folder, resume=False):
                         break
                     time.sleep(1)
                 raise Cancelled()
-            try:   # 子プロセスの後始末（終わっていればゾンビにしない）
-                os.waitpid(pid, os.WNOHANG)
-            except ChildProcessError:
-                pass
             # Modal から流れてくる経過（【経過】の行）を、生成中の画面に出す（2026-12-02 ユーザーの依頼）
             steps = progress_lines(os.path.join(tmp, "client.log"))
+            if job.get("gpu") == "kaggle":   # 順番待ち・準備中・作曲中（worker/kaggle_yue2.py の【状態】の行）
+                ph = kaggle_phase(os.path.join(tmp, "client.log"))
+                if ph and ph != state.get("phase") and not state.get("cancel_requested"):
+                    set_state(phase=ph)
             if steps and steps != state.get("progress"):
                 set_state(progress=steps)
             time.sleep(1)
@@ -476,13 +560,14 @@ def run_job(job, folder, resume=False):
         info["timing"] = timing
         if job.get("writer"):
             info["writer"] = job["writer"]   # 曲調の指示と歌詞を書いたのは Claude か Qwen か
-        for k in ("writer_request", "writer_output"):   # AI に渡した文と、AI が書いたもの（画面で、指示の伝わり方を見せる）
+        for k in ("writer_request", "writer_output", "orders"):   # AI に渡した文と、AI が書いたもの（画面で、指示の伝わり方を見せる）
             if job.get(k):
                 info[k] = job[k]
         json.dump(info, open(os.path.join(folder, "settings.json"), "w"), ensure_ascii=False, indent=1)
         got = any(f.endswith((".mp3", ".flac")) and f != "original.mp3" for f in os.listdir(folder))
         try:
-            modal_cost.record_run(folder, job, client_full, got)   # Modal の料金の見積もり: 見積もりと実際を記録に足す
+            if job.get("gpu") != "kaggle":
+                modal_cost.record_run(folder, job, client_full, got)   # Modal の料金の見積もり: 見積もりと実際を記録に足す
         except Exception as e:  # noqa: BLE001
             print("Modal の料金の記録に失敗:", repr(e), flush=True)
         if st == "COMPLETE" and not got:
@@ -515,7 +600,7 @@ def run_job(job, folder, resume=False):
                        + ("ほかの回は、判定に落ちました:\n" + "\n".join("・" + x for x in judge_fails) if judge_fails else ""))
             set_state(running=False, phase="失敗", detail=why)
         elif st != "COMPLETE":
-            msg = "Modal での処理が途中で止まりました。"
+            msg = ("Kaggle" if job.get("gpu") == "kaggle" else "Modal") + " での処理が途中で止まりました。"
             log = os.path.join(folder, "log.txt")
             if os.path.exists(log):
                 msg += "\n" + "".join(open(log, errors="replace").readlines()[-15:])
@@ -532,7 +617,13 @@ def run_job(job, folder, resume=False):
 
 
 # ---------- できた曲の取り込み ----------
-def key_label(key, scale):
+NO_REWRITE = "区切りごとにキーを変えた曲では、一部の区切りだけの書き直しはまだできません。メロディーを全部作り直すことはできます"
+
+
+def key_label(key, scale, section_keys=None):
+    if section_keys and key:
+        f = lambda k: key_label(k.rstrip("m"), "minor" if k.endswith("m") else "major")
+        return key_plan.text_of(section_keys, key + ("m" if scale == "minor" else ""), f)
     if not key:
         return "キー指定なし"
     k = key.replace("b", "♭").replace("#", "♯")
@@ -557,7 +648,7 @@ def take_songs(out_dir, folder):
         if not meta.get("ok") or not os.path.exists(mp3):
             continue
         n += 1
-        name = f"{n}曲目_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
+        name = f"{n}曲目_BGM_{key_label(meta.get('key'), meta.get('scale'))}_BPM{meta.get('bpm')}" if meta.get("bgm") else f"{n}曲目_{judged_label(meta) or 'キー判定なし'}_BPM{meta.get('bpm_judged') or '?'}"
         shutil.move(mp3, os.path.join(folder, name + ".mp3"))
         json.dump(meta, open(os.path.join(folder, name + ".json"), "w"), ensure_ascii=False, indent=1)
 
@@ -579,6 +670,22 @@ def take_edit(out_dir, folder):
         return
     meta = json.load(open(os.path.join(out_dir, res["name"] + ".json")))
     new = os.path.join(out_dir, res["name"] + ".mp3")
+    if meta.get("bgm"):
+        name = f"修正版_BGM_{key_label(meta.get('key'), meta.get('scale'))}_BPM{meta.get('bpm')}"
+        orig = os.path.join(folder, "original.mp3")
+        if meta.get("keep_sec"):   # その秒より前は元の曲の音のまま、先だけを作り直した曲にする
+            try:
+                meta["join_match"] = round(splice.join_from(orig, new, meta["keep_sec"], os.path.join(folder, name + ".flac")), 3)
+            except splice.SpliceError as e:
+                res.update(ok=False, error="作り直した所を元の曲につなげられませんでした: " + str(e))
+                json.dump(res, open(os.path.join(folder, "edit_result.json"), "w"), ensure_ascii=False, indent=1)
+                os.remove(orig)
+                return
+        else:
+            shutil.move(new, os.path.join(folder, name + ".mp3"))
+        os.remove(orig)
+        json.dump(meta, open(os.path.join(folder, name + ".json"), "w"), ensure_ascii=False, indent=1)
+        return
     # 歌い出しの高さは合っていて拍だけが違う言葉は、Mac の上で、その言葉の声だけを指定の拍へ動かして直す（worker/beat_fix.py。Modal は使わない）
     # 指定どおりでない歌い出しが残っている曲は渡さない（Modal 側の古い作りで「拍は Mac で直す」として合格にした曲も含む）
     left0 = [r for r in (meta.get("entry_check") or []) if not r.get("合った")]
@@ -640,7 +747,8 @@ def take_edit(out_dir, folder):
         meta["spliced"] = True
         # 差し替えた曲で、歌詞の時間を合わせ直す（元の曲と新しい曲が混ざっているため）
         set_state(phase="歌詞の時間を合わせています")
-        timing, rate, method = align_audio(dst, meta["lyrics"], meta.get("abc"))
+        # 歌詞の時間合わせは Modal で動くので、Kaggle を選んでいるときはしない
+        timing, rate, method = (None, None, None) if (state.get("job") or {}).get("gpu") == "kaggle" else align_audio(dst, meta["lyrics"], meta.get("abc"))
         if timing:
             meta["lyric_timing"], meta["lyric_match_rate"], meta["lyric_timing_method"] = timing, rate, method
     else:
@@ -684,6 +792,8 @@ api = FastAPI(title="曲生成アプリ", docs_url=None, redoc_url=None)
 
 
 class GenerateForm(BaseModel):
+    gpu: str = "modal"         # どこで作るか（設定）: modal か kaggle
+    kind: str = "song"         # song（歌）か bgm（歌のない曲）
     prompt: str
     lyrics: str = ""
     auto_lyrics: bool = False
@@ -711,6 +821,7 @@ class AlignForm(BaseModel):
 
 
 class EditForm(BaseModel):
+    gpu: str = "modal"         # どこで作り直すか（設定）: modal か kaggle
     request: str           # 修正の指示（「サビをもっと低く」など）
     ops: list = []         # チャットで Claude と決めた修正の操作（空なら GPU 側の Qwen が request を読み取る）
     summary: str = ""
@@ -749,13 +860,24 @@ def index():
 
 
 @api.get("/modal_cost")
-def modal_cost_estimate(mode: str = "generate", n_songs: int = 1):
+def modal_cost_estimate(mode: str = "generate", n_songs: int = 1, prompt: str = "", gpu: str = "modal"):
     """Modal の料金の見積もり（新しく作るときの画面用）。前の日までの回の実際の料金も、ついでに明細から取ってくる"""
+    if gpu == "kaggle":
+        return kaggle_cost()
     threading.Thread(target=modal_cost.fill_billing, daemon=True).start()
-    return modal_cost.estimate("generate" if mode != "edit" else "edit", n_songs=max(1, min(10, n_songs)))
+    if mode == "bgm":
+        return modal_cost.estimate("bgm", n_songs=max(1, min(10, n_songs)))
+    try:
+        q = parse_prompt(prompt)   # 区切りごとにキーを変える・早口やゆったりにすると、楽譜を書く時間が長くなる
+        sk = bool(q["section_keys"] or (q["tonic"] is not None and q["bpm"] and orders.read(q["caption"])["speed"]))
+    except Exception:  # noqa: BLE001  書いている途中の文
+        sk = False
+    return modal_cost.estimate("generate" if mode != "edit" else "edit", n_songs=max(1, min(10, n_songs)), section_keys=sk)
 
 
 class ModalCostEditForm(BaseModel):
+    gpu: str = "modal"
+    bgm: bool = False
     ops: list = []
     abc: str = ""
 
@@ -763,7 +885,9 @@ class ModalCostEditForm(BaseModel):
 @api.post("/modal_cost_edit")
 def modal_cost_edit(body: ModalCostEditForm):
     """Modal の料金の見積もり（見積もりの付いていない、前からある修正の提案に、画面を開いたときに付ける）"""
-    return modal_cost.estimate("edit", body.ops, body.abc or None)
+    if body.gpu == "kaggle":
+        return kaggle_cost()
+    return modal_cost.estimate("bgm") if body.bgm else modal_cost.estimate("edit", body.ops, body.abc or None)
 
 
 @api.get("/capabilities")
@@ -869,14 +993,20 @@ def generate(body: GenerateForm):
             return error(409, "前の生成がまだ終わっていません")
     try:
         job, parsed = make_job(form)
+        if not form["prompt"].strip():
+            raise ValueError("「どんなBGMを作るか」が空です" if job.get("bgm") else "「どんな曲を作るか」が空です")
+        want = orders.read(job["description"])   # 長さが 1 つに決められない・早口とゆったりが同じ所にある、などのときは、始める前に知らせる
+        if want["speed"] and not job.get("bgm") and job["key"] and job["bpm"]:   # 早口・ゆったりの枠（楽譜の頭にキーと BPM を書けるときだけ。ないときは言葉だけで伝える）
+            job["speed_plan"] = want["speed"]
     except Exception as e:  # noqa: BLE001
         return error(400, f"入力を確認してください: {e}")
     if not form["prompt"].strip():
         return error(400, "「どんな曲を作るか」が空です")
-    if not job["auto_lyrics"] and not form["lyrics"].strip():
+    if not job.get("bgm") and not job["auto_lyrics"] and not form["lyrics"].strip():
         return error(400, "歌詞が空です。歌詞を書くか、「おまかせ」を選んでください")
+    job["gpu"] = "kaggle" if form["gpu"] == "kaggle" else "modal"
     try:
-        job["modal_cost_estimate"] = modal_cost.estimate("generate", n_songs=job.get("n_songs", 1))   # Modal の料金の見積もり
+        job["modal_cost_estimate"] = modal_cost.estimate("bgm" if job.get("bgm") else "generate", n_songs=job.get("n_songs", 1), section_keys=bool(job.get("section_keys") or job.get("speed_plan")))   # Modal の料金の見積もり
     except Exception:  # noqa: BLE001
         pass
     key_part = (parsed["key_text"] or "キー指定なし").replace(" ", "")
@@ -931,10 +1061,10 @@ def chat(body: ChatForm):
         git("add", "-A"); git("commit", "-qm", "アプリの Claude が直す前の状態")
     try:
         secs = abc_edit.sections(meta["abc"])
-        out = claude_bridge.chat(meta, secs, form["history"], form["message"].strip(), dev=dev)
+        out = (claude_bridge.bgm_chat if meta.get("bgm") else claude_bridge.chat)(meta, secs, form["history"], form["message"].strip(), dev=dev)
         if out.get("ready") and out.get("ops"):
             try:
-                out["modal_cost"] = modal_cost.estimate("edit", out["ops"], meta.get("abc"))["text"]   # Modal の料金の見積もり
+                out["modal_cost"] = (modal_cost.estimate("bgm") if meta.get("bgm") else modal_cost.estimate("edit", out["ops"], meta.get("abc")))["text"]   # Modal の料金の見積もり
             except Exception:  # noqa: BLE001
                 pass
         if not dev:
@@ -1055,6 +1185,70 @@ def align(body: AlignForm):
     if not timing:
         return error(500, "歌詞の時間を合わせられませんでした")
     return {"lyric_timing": timing, "lyric_match_rate": rate, "lyric_timing_method": method}
+
+
+# できている曲のキー・転調・外れ音の測り直し（「!」のデータがない前の曲。worker/key_song.py。Mac の中だけで動き、Modal・Claude は使わない）
+KEY_CACHE = os.path.join(APP, "_key_cache")
+os.makedirs(KEY_CACHE, exist_ok=True)
+KEY_LOCK = threading.Lock()      # 重いので 1 曲ずつ
+KEY_JOBS = {}                    # 曲の番号 → {"state": "waiting" / "running" / "error", "error": 文}
+
+
+def key_song_run(sid, src):
+    tmp = src + ".json"
+    with KEY_LOCK:
+        KEY_JOBS[sid] = {"state": "running"}
+        try:
+            p = subprocess.run(["nice", "-n", "10", ref_pipeline.SEPARATOR_PY, os.path.join(WORKER, "key_song.py"), src, tmp],
+                               cwd=WORKER, capture_output=True, text=True, timeout=3600)
+            if p.returncode or not os.path.exists(tmp):
+                raise RuntimeError(((p.stderr or "").strip().splitlines() or ["原因不明"])[-1][:200])
+            os.replace(tmp, os.path.join(KEY_CACHE, sid + ".json"))
+            KEY_JOBS.pop(sid, None)
+        except Exception as e:  # noqa: BLE001
+            print("キーの測り直しに失敗:", e, flush=True)
+            KEY_JOBS[sid] = {"state": "error", "error": f"測り直せませんでした: {e}"}
+        finally:
+            for f in (src, tmp):
+                if os.path.exists(f):
+                    os.remove(f)
+
+
+@api.post("/key_song")
+async def key_song(request: Request):
+    """曲の音声（本文）のキーの測り直しを始める。返した番号で GET /key_song/番号 に聞くと、終わったら結果が返る。同じ曲は結果を使い回す"""
+    import hashlib
+    data = await request.body()
+    if not data:
+        return error(400, "音声データがありません")
+    sid = hashlib.sha256(data).hexdigest()[:32]
+    if not os.path.exists(os.path.join(KEY_CACHE, sid + ".json")) and KEY_JOBS.get(sid, {}).get("state") not in ("waiting", "running"):
+        src = os.path.join(KEY_CACHE, f"_tmp_{sid}.mp3")
+        open(src, "wb").write(data)
+        KEY_JOBS[sid] = {"state": "waiting"}
+        threading.Thread(target=key_song_run, args=(sid, src), daemon=True).start()
+    return {"id": sid}
+
+
+@api.get("/key_song/{sid}")
+def key_song_state(sid: str):
+    if not re.fullmatch(r"[0-9a-f]{32}", sid):
+        return error(400, "番号が違います")
+    p = os.path.join(KEY_CACHE, sid + ".json")
+    if os.path.exists(p):
+        return {"state": "done", **json.load(open(p))}
+    return KEY_JOBS.get(sid) or {"state": "error", "error": "測り直しが途中で止まりました。もう一度押してください"}
+
+
+class SingSpeedForm(BaseModel):
+    timing: list
+
+
+@api.post("/sing_speed")
+def sing_speed_api(body: SingSpeedForm):
+    """歌の早口度合い（区切りごとの 1 秒あたりの音の数と、ゆっくり・普通・早口）。歌詞の時間合わせの結果だけで計算する（app/sing_speed.py）"""
+    import sing_speed
+    return sing_speed.measure(body.timing) or {"parts": [], "total": None}
 
 
 class TimingCheckForm(BaseModel):
@@ -1264,6 +1458,10 @@ def edit(body: EditForm):
     meta = form["meta"]
     if not meta.get("abc") or not meta.get("style") or not meta.get("lyrics"):
         return error(400, "この曲には修正に必要な情報（楽譜など）がありません")
+    if meta.get("bgm"):
+        bad = claude_bridge.bgm_problems(meta, [o for o in form["ops"] if isinstance(o, dict)])
+        if bad:
+            return error(400, "この内容では作り直せません: " + "／".join(bad))
     with lock:
         if state.get("running"):
             return error(409, "前の生成・修正がまだ終わっていません")
@@ -1282,20 +1480,30 @@ def edit(body: EditForm):
         except Exception as e:  # noqa: BLE001
             shutil.rmtree(folder, ignore_errors=True)
             return error(400, f"参考曲を分析できませんでした: {e}")
-    keep = {k: meta.get(k) for k in ("abc", "style", "lyrics", "seed", "key", "scale", "bpm", "description", "cfg_scale", "range_target")}
+    keep = {k: meta.get(k) for k in ("abc", "style", "lyrics", "seed", "key", "scale", "bpm", "description", "cfg_scale", "range_target", "section_keys")}
     if form["cfg_scale"] is not None:
         keep["cfg_scale"] = max(0.0, min(20.0, round(float(form["cfg_scale"]), 1)))   # 設定の「YuE2 への指示の強さ」を、修正にも使う
     ops = [o for o in form["ops"] if not (isinstance(o, dict) and o.get("type") == "title")]   # タイトルは曲の作り直しに関係ない
+    if meta.get("section_keys") and any(isinstance(o, dict) and (o.get("type") == "rewrite" or (o.get("type") == "new_melody" and o.get("sections"))) for o in ops):
+        shutil.rmtree(folder, ignore_errors=True)
+        return error(400, NO_REWRITE)
     job = {"mode": "edit", "request": form["request"].strip(), "song": keep, "max_tries": EDIT_TRIES,
-           "ops": ops, "summary": form["summary"]}
+           "ops": ops, "summary": form["summary"], "gpu": "kaggle" if form["gpu"] == "kaggle" else "modal"}
+    if meta.get("bgm"):   # 歌のない曲。worker/yue2_job.py の edit_bgm が直す
+        job.update(bgm=True, max_tries=TRIES_PER_SONG)
+        keep.update({k: meta.get(k) for k in ("synth",) + (("tokens",) if any(o.get("type") == "from" for o in ops) else ())})
     try:
-        job["modal_cost_estimate"] = modal_cost.estimate("edit", ops, keep.get("abc"))   # Modal の料金の見積もり
+        job["modal_cost_estimate"] = modal_cost.estimate("bgm") if meta.get("bgm") else modal_cost.estimate("edit", ops, keep.get("abc"))   # Modal の料金の見積もり
     except Exception:  # noqa: BLE001
         pass
     settings = {"form": {"prompt": meta.get("description", ""), "edit_request": form["request"].strip(),
                          "edit_of": form["song_title"], "edit_root": form["edit_root"], "edit_parent": form["edit_parent"],
                          "new_title": form["new_title"].strip(), "edit_request_summarized": bool(form["summarized"])},
-                "parsed": {"key_text": key_label(meta.get("key"), meta.get("scale")), "bpm": meta.get("bpm")}, "job": {"mode": "edit"}}
+                "parsed": {"key_text": key_label(meta.get("key"), meta.get("scale"), meta.get("section_keys")), "bpm": meta.get("bpm")}, "job": {"mode": "edit"}}
+    if meta.get("bgm"):
+        settings["job"]["bgm"] = True
+        by = {o["type"]: o for o in ops}
+        settings["parsed"] = {"key_text": key_label(by.get("key", {}).get("key") or meta.get("key"), by.get("key", {}).get("scale") or meta.get("scale")), "bpm": by.get("tempo", {}).get("bpm") or meta.get("bpm")}
     json.dump(settings, open(os.path.join(folder, "settings.json"), "w"), ensure_ascii=False, indent=1)
     with lock:
         state.clear()

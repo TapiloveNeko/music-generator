@@ -101,6 +101,11 @@
   .btn-sub:disabled { opacity: .4; cursor: not-allowed; }
   .seg { display: flex; gap: .5rem; flex-wrap: wrap; }
   .seg-btn { flex: 1 1 0; min-width: 9rem; border-radius: 10px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.05); padding: .8rem 1rem; font-size: 1.3rem; cursor: pointer; transition: background-color .2s; }
+  /* 歌と BGM の切り替え（2026-12-27 ユーザー「歌とBGM、画面は切り分けてほしい」） */
+  .kinds { display: flex; gap: .5rem; }
+  .kind-btn { flex: 1 1 0; border-radius: 10px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.05); padding: 1rem; font-size: 1.5rem; font-weight: 700; color: #fff; cursor: pointer; }
+  .kind-btn.active { background: var(--secondary); border-color: var(--secondary); }
+  #sidebar .kind-btn { padding: .7rem; font-size: 1.3rem; }
   .seg-btn.active { background: var(--secondary); border-color: var(--secondary); }
   @media (min-width: 768px) { .seg-btn:not(.active):hover { background: rgba(255,255,255,.1); } }
 
@@ -134,6 +139,21 @@
   .run-head { text-align: center; font-size: 3.2rem; font-weight: 700; word-break: break-word; margin: 7rem 0 2rem; line-height: 1.3; }
   @media (min-width: 768px) { .run-head { font-size: 4rem; margin-top: 8rem; } }
   .run-cond { text-align: left; font-size: 1.2rem; color: rgba(255,255,255,.6); margin-top: .25rem; }
+  /* 一時的な外れ音の印。カーソルを当てると、どの歌詞の所かを出す */
+  .acc-mark { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin-left: .8rem; padding: 0; border-radius: 50%; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.15); color: #fff; font: inherit; font-weight: 700; font-size: 1.2rem; line-height: 1; cursor: pointer; vertical-align: middle; }
+  .key-again { margin-left: .8rem; padding: .1rem .9rem; border: 1px solid rgba(255,255,255,.3); border-radius: 999px; background: none; color: #fff; font: inherit; font-size: 1rem; cursor: pointer; }
+  .key-again:disabled { opacity: .6; cursor: default; }
+  .acc-mark:hover, .acc-mark[aria-expanded="true"] { background: rgba(255,255,255,.15); }
+  .acc-pop { position: absolute; z-index: 60; display: flex; flex-direction: column; gap: 1.2rem; max-width: calc(100vw - 16px); text-align: left; font-size: 1.3rem; line-height: 1.6; color: #fff; background: #0f1528; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; padding: 1.2rem 1.6rem; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+  .acc-pop .keep { white-space: pre-line; }
+  .acc-pop button { font: inherit; color: #fff; background: none; border: none; padding: 0; cursor: pointer; }
+  .acc-pop .rng { text-decoration: underline dotted; text-underline-offset: 4px; white-space: nowrap; }
+  .acc-pop .rng:hover { color: #7dd3fc; }
+  .acc-pop .fig { width: min(460px, calc(100vw - 64px)); margin: .4rem 0 .8rem; }
+  .acc-pop .fig svg { display: block; width: 100%; height: auto; cursor: pointer; }
+  .acc-pop .fig .ctl { display: flex; gap: .8rem; margin: .4rem 0; }
+  .acc-pop .fig .ctl button { padding: .3rem 1.2rem; border: 1px solid rgba(255,255,255,.3); border-radius: 6px; font-size: 1.2rem; }
+  .acc-pop .fig .note { font-size: 1.2rem; color: rgba(255,255,255,.6); }
   /* 「指定:」の右に中身を並べ、2行目（ご指示の文）も 1行目の書き出しにそろえる */
   .run-cond.spec { display: flex; gap: .4em; }
   .run-cond.spec > span { flex: none; }
@@ -280,6 +300,12 @@
 <div id="setBack" class="set-back" hidden></div>
 <div id="setPanel" class="set-panel" role="dialog" aria-label="設定" hidden>
   <div class="set-head"><h2>設定</h2><button id="setClose" type="button" aria-label="設定を閉じる">×</button></div>
+  <h3>曲を作る場所</h3>
+  <div class="seg" role="radiogroup" aria-label="曲を作る場所">
+    <button type="button" class="seg-btn gpu-btn" data-gpu="modal" role="radio">Modal</button>
+    <button type="button" class="seg-btn gpu-btn" data-gpu="kaggle" role="radio">Kaggle</button>
+  </div>
+  <div class="hint" id="gpuNote" style="white-space:pre-line;margin-bottom:2rem"></div>
   <h3>YuE2 への指示の強さ</h3>
   <div class="cfg-row">
     <input type="range" id="cfg_range" min="0" max="20" step="0.1" value="1" list="cfg_ticks" aria-label="YuE2 への指示の強さ（つまみ）">
@@ -298,6 +324,7 @@
     <div><h2 class="text-[1.6rem] font-bold text-white">曲一覧</h2><p id="countText" class="mt-1 text-[1.2rem] text-white/50"></p></div>
     <button id="closeBtn" class="text-[2rem] leading-none text-white/70 bg-transparent border-none cursor-pointer" aria-label="曲一覧を閉じる">×</button>
   </div>
+  <div class="px-4 pb-4"><div class="kinds"><button type="button" class="kind-btn" data-kind="song">歌</button><button type="button" class="kind-btn" data-kind="bgm">BGM</button></div></div>
   <div class="px-4 pb-4"><button id="newBtn" class="w-full rounded-[10px] py-3 text-[1.4rem] font-medium text-white border border-white/20 cursor-pointer transition-colors duration-200 disabled:opacity-40 disabled:cursor-not-allowed bg-white/5 md:hover:bg-white/10">＋ 新しく作る</button></div>
   <ul id="list" class="flex-1 overflow-y-auto overscroll-contain px-4 pb-4 space-y-2"></ul>
 </aside>
@@ -310,20 +337,40 @@
 
 <div class="min-h-screen flex flex-col"><div class="page flex-1 flex flex-col">
   <header class="relative z-10 text-center pt-16 md:pt-32 px-8 md:px-12 backdrop-blur-[10px]">
-    <h1 class="text-[3.2rem] md:text-[4rem] font-bold bg-white bg-clip-text text-transparent">曲を生成する</h1>
-    <p class="text-[1.5rem] md:text-[1.6rem] font-light mt-2 md:mt-4 opacity-50">作りたい曲を文章で書いて、AIで新しい曲を作る</p>
+    <h1 class="text-[3.2rem] md:text-[4rem] font-bold bg-white bg-clip-text text-transparent" id="pageTitle">歌を生成する</h1>
+    <p class="text-[1.5rem] md:text-[1.6rem] font-light mt-2 md:mt-4 opacity-50" id="pageLead"></p>
   </header>
 
   <main class="relative z-10 flex-1 p-8 md:p-12"><div class="content">
     <div id="storeWarn" hidden class="mb-6 md:mb-8 flex items-start gap-4 p-4 md:p-6 rounded-[10px] bg-danger/20 border border-danger/60 text-[1.4rem] md:text-[1.5rem] text-white leading-relaxed"></div>
 
-    <!-- 入力フォーム -->
+    <div class="kinds" id="kindTabs" style="margin-bottom:1.5rem"><button type="button" class="kind-btn" data-kind="song">歌</button><button type="button" class="kind-btn" data-kind="bgm">BGM</button></div>
+
+    <!-- 入力フォーム（BGM） -->
+    <section id="viewBgm" hidden>
+      <div class="panel">
+        <h2>1. どんなBGMを作るか</h2>
+        <textarea id="bgm_prompt" rows="5" placeholder="RPG風の村で流れる穏やかな曲。Gメジャー、BPM90。アコギとストリングス。ドラムなし。ハープは控えめ。"></textarea>
+        <div class="field-err" id="bgmPromptErr" hidden></div>
+        <div class="hint">歌の入らない曲を作ります。キー（例: Gメジャー）とBPM（例: BPM90）は、楽譜の書き出しで固定します。書かなければ、雰囲気に合うものを <span class="aiName">Claude</span> が選びます。それ以外（場面・楽器・雰囲気など）は、<span class="aiName">Claude</span> が英語の曲調の指示に直して、作曲 AI の YuE2 に渡します。こちらは守られる保証はありません。「ループする曲」や曲の長さは、書いても守られません。</div>
+      </div>
+      <div class="panel">
+        <h2>2. 作る曲の案数（最大10案まで）</h2>
+        <div class="form-grid"><div><input type="number" id="bgm_n" min="1" max="10" value="1" style="width:8rem" aria-label="作るBGMの案数"></div></div>
+        <div class="hint" id="bgmEstimate" style="white-space:pre-line"></div>
+      </div>
+      <div class="field-err" id="bgmGoErr" hidden style="text-align:center"></div>
+      <button class="btn-primary" id="bgmGo">生成する</button>
+      <div class="hint" style="text-align:center">ボタンを押したら、このページは開いたままでも閉じてもOKです。</div>
+    </section>
+
+    <!-- 入力フォーム（歌） -->
     <section id="viewForm">
       <div class="panel">
         <h2>1. どんな曲を作るか</h2>
         <textarea id="prompt" rows="5" placeholder="A♭メジャー、BPM125のJロック。中低音の男性ボーカルで早口に歌う。歪んでいないエレキギターとフィンガーベース。大人っぽくてかっこいい雰囲気。"></textarea>
         <div class="field-err" id="promptErr" hidden></div>
-        <div class="hint">キー（例: Gメジャー、Eマイナー、F#m、ト長調）とBPM（例: BPM125、テンポ140）は、楽譜で固定し、できた曲を判定して守らせます。それ以外（ジャンル・楽器・声・歌い方など）は、<span class="aiName">Claude</span> が英語の曲調の指示に直して、作曲 AI の YuE2 に渡します。こちらは守られる保証はありません。</div>
+        <div class="hint">キー（例: Gメジャー、Eマイナー、F#m、ト長調）とBPM（例: BPM125、テンポ140）は、楽譜で固定し、できた曲を判定して守らせます。キーは区切りごとに変えられます（例: AメロはFマイナー、BメロとサビはG#マイナー、BPM125）。それ以外（ジャンル・楽器・声・歌い方など）は、<span class="aiName">Claude</span> が英語の曲調の指示に直して、作曲 AI の YuE2 に渡します。こちらは守られる保証はありません。曲の長さ（例: 5分の曲）は、書いても守られません。</div>
         <h3 class="ref-title">参考曲（なくてもOK）</h3>
         <div class="ref-row">
           <label class="btn-sub" for="refFile" id="refPick">ファイルを選ぶ</label>
@@ -420,6 +467,21 @@ const VIEW_KEY = "musicgen_last_view";
 const SET_KEY = "music-gen:settings";
 // 0〜20（YuE2 が受け付ける範囲）、0.1 刻み。何も選んでいなければ YuE2 の初期値 1.0
 const cfgClamp = v => Math.round(Math.min(20, Math.max(0, isFinite(+v) && String(v).trim() !== "" ? +v : 1)) * 10) / 10;
+// 曲を作る場所（Modal / Kaggle。2026-12-27 ユーザー）
+const GPU_KEY = "music-gen:gpu";
+const GPU_NOTE = {
+  modal: "・有料（1曲 およそ0.1ドル）\n・すぐ始まり、1曲 約2分で終わります",
+  kaggle: "・無料（GPU は週30時間まで）\n・GPU が空くまで順番待ちがあります。1時間以上待つこともあります\n・歌は1回 約45〜65分かかります。キーやBPMが外れると作り直すので、さらに延びます\n・BGM（約4分の曲）は2案同時で約80分でした（順番待ちは別。1回測っただけです）\n・2案まで同時に作ります。3案目からは順番に作ります\n・歌詞の時間合わせのやり直しは Modal で動くため、Kaggle を選んでいる間は行いません\n・歌を最後まで作れるかは、まだ確かめていません（BGM は作れました）",
+};
+let gpu = "modal"; try { if (localStorage.getItem(GPU_KEY) === "kaggle") gpu = "kaggle"; } catch (e) {}
+function setGpu(g, refresh = true) {
+  gpu = g; try { localStorage.setItem(GPU_KEY, g); } catch (e) {}
+  document.querySelectorAll(".gpu-btn").forEach(b => { b.classList.toggle("active", b.dataset.gpu === g); b.setAttribute("aria-checked", b.dataset.gpu === g); });
+  $("gpuNote").textContent = GPU_NOTE[g];
+  if (refresh) { updateHints(); bgmHints(); if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x); }
+}
+document.querySelectorAll(".gpu-btn").forEach(b => b.onclick = () => setGpu(b.dataset.gpu));
+setGpu(gpu, false);
 function setCfg(v, save = true) {
   v = cfgClamp(v);
   $("cfg_range").value = v; $("cfg_scale").value = v.toFixed(1);
@@ -466,11 +528,26 @@ $("setBtn").onclick = () => setSettings($("setPanel").hidden);
 $("setClose").onclick = () => setSettings(false);
 $("setBack").onclick = () => { setSettings(false); setCaps(false); };
 document.addEventListener("keydown", e => { if (e.key === "Escape") { setSettings(false); setCaps(false); } });
+// 歌と BGM は、作る画面も曲一覧も分ける。kind = 今見ているほう
+const KIND_KEY = "music-gen:kind";
+let kind = "song"; try { kind = localStorage.getItem(KIND_KEY) === "bgm" ? "bgm" : "song"; } catch (e) {}
+const isBgm = r => !!((r.settings || {}).job || {}).bgm || ((r.settings || {}).form || {}).kind === "bgm";
+function setKind(k) {
+  kind = k; try { localStorage.setItem(KIND_KEY, k); } catch (e) {}
+  document.querySelectorAll(".kind-btn").forEach(b => { b.classList.toggle("active", b.dataset.kind === k); b.setAttribute("aria-pressed", b.dataset.kind === k); });
+  $("pageTitle").textContent = k === "bgm" ? "BGMを生成する" : "歌を生成する";
+  $("pageLead").textContent = k === "bgm" ? "作りたいBGMを文章で書いて、AIで歌のない曲を作る" : "作りたい曲を文章で書いて、AIで歌の入った曲を作る";
+}
+document.querySelectorAll("#kindTabs .kind-btn").forEach(b => b.onclick = () => { setKind(b.dataset.kind); show("form"); });
+document.querySelectorAll("#sidebar .kind-btn").forEach(b => b.onclick = () => { setKind(b.dataset.kind); renderList(); if (view === "form") showForm(); });   // 一覧だけ切り替える（開いている曲はそのまま）
+function showForm() { $("viewForm").hidden = view !== "form" || kind === "bgm"; $("viewBgm").hidden = view !== "form" || kind !== "bgm"; $("kindTabs").hidden = view !== "form"; }
 function show(v, runId = null, name = null) {
+  if (v === "song") { const r = runs.find(x => x.id === runId); if (r) setKind(isBgm(r) ? "bgm" : "song"); }
+  else if (v === "progress" && status.running) setKind((status.job || {}).bgm ? "bgm" : "song");
   if (v !== "song" || !current || current.runId !== runId || current.name !== name) stopAudio();
   view = v; current = v === "song" ? {runId, name} : null;
   try { localStorage.setItem(VIEW_KEY, JSON.stringify({v, runId, name})); } catch (e) {}   // 再読み込みしたとき、最後に開いていた画面を開くため
-  $("viewForm").hidden = v !== "form";
+  showForm();
   $("viewProgress").hidden = v !== "progress";
   $("viewRun").hidden = v !== "song";
   document.querySelector(".page > header").hidden = v === "song";   // できた曲の画面では、ページの見出しを出さない
@@ -493,6 +570,7 @@ $("closeBtn").onclick = closeMenu;
 $("overlay").onclick = closeMenu;
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeMenu(); });
 $("newBtn").onclick = () => show("form");
+setKind(kind);
 
 function toast(msg, {error = false, runId = null} = {}) {
   $("toastMsg").textContent = msg;
@@ -511,13 +589,13 @@ function updateHints() {
   $("estimate").textContent = baseHint;
   // Modal の料金の見積もり（Modal を使わなくなったら、この 3 行と「modal_cost」の行を消す）。案数を続けて変えたときは、最後の分だけ出す
   const tag = (updateHints.costTag = (updateHints.costTag || 0) + 1); $("estimate").style.whiteSpace = "pre-line";
-  fetch(`/modal_cost?mode=generate&n_songs=${n}`).then(r => r.json()).then(j => { if (tag === updateHints.costTag) $("estimate").textContent = baseHint + "\n" + j.text; }).catch(() => {});
+  fetch(`/modal_cost?gpu=${gpu}&mode=generate&n_songs=${n}&prompt=${encodeURIComponent($("prompt").value)}`).then(r => r.json()).then(j => { if (tag === updateHints.costTag) $("estimate").textContent = baseHint + "\n" + j.text; }).catch(() => {});
   const mode = $("lyrics_mode").value;
-  document.querySelectorAll(".seg-btn").forEach(b => { b.classList.toggle("active", b.dataset.mode === mode); b.setAttribute("aria-checked", b.dataset.mode === mode); });
+  document.querySelectorAll(".seg-btn[data-mode]").forEach(b => { b.classList.toggle("active", b.dataset.mode === mode); b.setAttribute("aria-checked", b.dataset.mode === mode); });
   $("lyricsWrite").hidden = mode !== "write";
   $("lyricsAuto").hidden = mode !== "auto";
 }
-document.querySelectorAll(".seg-btn").forEach(b => b.onclick = () => { $("lyrics_mode").value = b.dataset.mode; updateHints(); saveForm(); });
+document.querySelectorAll(".seg-btn[data-mode]").forEach(b => b.onclick = () => { $("lyrics_mode").value = b.dataset.mode; updateHints(); saveForm(); });
 $("n_songs").addEventListener("input", updateHints);
 // 入力した内容をブラウザに保存して、リロードしても残す（保存できないブラウザでも動作はする）
 const FORM_KEY = "music-gen:form";
@@ -537,6 +615,33 @@ try {
 } catch (e) {}
 for (const id of FORM_FIELDS) { $(id).addEventListener("input", saveForm); $(id).addEventListener("change", saveForm); }
 updateHints();
+
+// ---------- 入力フォーム（BGM） ----------
+const BGM_KEY = "music-gen:bgm-form";
+function bgmHints() {
+  const n = Math.min(10, Math.max(1, +$("bgm_n").value || 1)), tag = (bgmHints.tag = (bgmHints.tag || 0) + 1);
+  const base = "歌のない楽譜が書けなかったときや、曲が終わらず延び続けたときは自動で作り直し、3回作ってもだめならその曲は届きません。";
+  $("bgmEstimate").textContent = base;
+  fetch(`/modal_cost?gpu=${gpu}&mode=bgm&n_songs=${n}`).then(r => r.json()).then(j => { if (tag === bgmHints.tag && j.text) $("bgmEstimate").textContent = base + "\n" + j.text; }).catch(() => {});
+}
+try { const v = JSON.parse(localStorage.getItem(BGM_KEY) || "{}"); if (v.prompt) $("bgm_prompt").value = v.prompt; if (v.n) $("bgm_n").value = v.n; } catch (e) {}
+for (const id of ["bgm_prompt", "bgm_n"]) $(id).addEventListener("input", () => {
+  try { localStorage.setItem(BGM_KEY, JSON.stringify({prompt: $("bgm_prompt").value, n: $("bgm_n").value})); } catch (e) {}
+  if (id === "bgm_n") bgmHints(); else fieldErr("bgmPromptErr", "", "bgm_prompt");
+});
+bgmHints();
+$("bgmGo").onclick = async () => {
+  fieldErr("bgmPromptErr", "", "bgm_prompt"); fieldErr("bgmGoErr", "");
+  if (!$("bgm_prompt").value.trim()) { fieldErr("bgmPromptErr", "「どんなBGMを作るか」を書いてください", "bgm_prompt"); return; }
+  $("bgmGo").disabled = true;
+  try {
+    const r = await fetch("/generate", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({kind: "bgm", gpu, prompt: $("bgm_prompt").value, n_songs: Math.min(10, Math.max(1, +$("bgm_n").value || 1)), cfg_scale: cfgScale()})});
+    const j = await r.json();
+    if (!r.ok) { const m = j.error || "生成を始められませんでした"; if (/入力を確認|どんなBGM/.test(m)) fieldErr("bgmPromptErr", m, "bgm_prompt"); else fieldErr("bgmGoErr", m); $("bgmGo").disabled = false; return; }
+  } catch (e) { fieldErr("bgmGoErr", "アプリのサーバーにつながりませんでした"); $("bgmGo").disabled = false; return; }
+  await poll();
+  show("progress");
+};
 
 // ---------- 歌詞と修正の相談に使う AI ----------
 let aiName = "Claude";
@@ -627,9 +732,9 @@ function fieldErr(id, msg, input) {
   if (input) $(input).classList.toggle("has-err", !!msg);
 }
 function clearFieldErrs() { fieldErr("promptErr", "", "prompt"); fieldErr("lyricsErr", "", "lyrics"); fieldErr("goErr", ""); fieldErr("refErr", ""); }
-$("prompt").addEventListener("input", () => fieldErr("promptErr", "", "prompt"));
+$("prompt").addEventListener("input", () => { fieldErr("promptErr", "", "prompt"); clearTimeout(updateHints.wait); updateHints.wait = setTimeout(updateHints, 600); });
 $("lyrics").addEventListener("input", () => fieldErr("lyricsErr", "", "lyrics"));
-document.querySelectorAll(".seg-btn").forEach(b => b.addEventListener("click", () => fieldErr("lyricsErr", "", "lyrics")));
+document.querySelectorAll(".seg-btn[data-mode]").forEach(b => b.addEventListener("click", () => fieldErr("lyricsErr", "", "lyrics")));
 $("go").onclick = async () => {
   clearFieldErrs();
   const auto = $("lyrics_mode").value === "auto";
@@ -646,7 +751,7 @@ $("go").onclick = async () => {
     prompt: $("prompt").value, lyrics: $("lyrics").value,
     auto_lyrics: $("lyrics_mode").value === "auto",
     n_songs: +$("n_songs").value,
-    cfg_scale: cfgScale(),
+    cfg_scale: cfgScale(), gpu,
     reference: refId, reference_name: refId ? (f ? f.name : $("refName").textContent) : "",
     reference_part: refId && refFull === false ? refPart : "",
   };
@@ -731,7 +836,7 @@ async function poll() {
     }
     if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x);
   }
-  $("go").disabled = !!s.running;
+  $("go").disabled = $("bgmGo").disabled = !!s.running;
   if (lastRunning && !s.running && s.cancelled) {
     // キャンセルしたときは、お知らせも画面の切り替えもしない（押した時点で入力画面に戻っている）
   } else if (lastRunning && !s.running) {
@@ -760,7 +865,13 @@ async function poll() {
     } else if (s.kind === "edit" && s.phase !== "失敗" && (view === "progress" || view === "song")) {
       // 修正した曲ができたら、新しくできた曲のセクションの頭を開く
       if (!openFirstSong(id)) show("form");
-    } else if (view === "progress") { if (!openFirstSong(id)) show("form"); }
+    } else if (view === "progress") {
+      if (!openFirstSong(id)) {
+        show("form");
+        // 曲を作れなかった理由を「生成する」の上に赤字で出す（2026-12-25: 入力画面に戻るだけで、理由が見えなかった）
+        if (s.kind !== "edit" && s.phase === "失敗" && s.detail) fieldErr((s.job || {}).bgm ? "bgmGoErr" : "goErr", s.detail);
+      }
+    }
     if (s.kind === "edit") { editFrom = null; try { localStorage.removeItem("musicgen_edit_from"); } catch (e) {} }
   }
   lastRunning = s.running;
@@ -928,8 +1039,202 @@ async function ensureTitles() {
 // ファイル名（例: 合格1_F♯表記_試行1_F♯major_BPM125.mp3）から、判定したキーとBPMを取り出す
 const keyJa = k => { const m = (k || "").match(/^([A-G])([#b]?)\s+(major|minor)$/); return m ? `${m[1]}${m[2] === "#" ? "♯" : m[2] === "b" ? "♭" : ""}${m[3] === "minor" ? "マイナー" : "メジャー"}` : ""; };
 // 判定したキーとBPM（YuE2 版の曲は、曲ごとの情報 meta に入っている）
-const judged = x => { const m = x.meta || {}; if (m.key_judged) return `${keyJa(m.key_judged)} / BPM ${m.bpm_judged}`;
+// 判定したキー（2026-12-05 から: 曲全体のキー＋転調先＋一時的な外れ音。例「G♭ MINOR + G MINOR + F, B♭」）とBPM
+// 2026-12-11 から: キーは歌声だけの判定（「歌声だけのキー判定:」と明示）。歌声のない曲は「歌声が検出できませんでした」
+const judged = x => (x.meta || {}).bgm ? `${keyJa(`${x.meta.key} ${x.meta.scale}`)} / BPM ${x.meta.bpm}` :   // BGM は、楽譜に書いたキーと BPM（音からの判定はしていない）
+  judgedKey(x) + ((x.meta || {}).section_key_check ? " / 区切りごとの測定: 指定どおり" : "");
+const judgedKey = x => { const m = x.meta || {}; if ((m.key_result || {}).no_vocals) return `歌声だけのキー判定: 歌声が検出できませんでした / BPM ${m.bpm_judged}`;
+  if ((m.key_result || {}).heading && m.key_label) return `歌声だけのキー判定: ${m.key_label} / BPM ${m.bpm_judged}`; if (m.key_label) return `${m.key_label} / BPM ${m.bpm_judged}`; if (m.key_judged) return `${keyJa(m.key_judged)} / BPM ${m.bpm_judged}`;
   const t = x.name.match(/_([A-G][♯#b]?)(major|minor)(?:から[+-]\d+半音補正)?_BPM(\d+)\.\w+$/); return t ? `${t[1]} ${t[2]} / BPM ${t[3]}` : ""; };
+// 「!」: 転調した所・一時的な外れ音・判定できない所（曲分離アプリの AccidentalMark・RangeBars と同じ仕様。2026-12-25）。
+// 押すと開き、もう一度押すか、外を押すか、Esc で閉じる。範囲を押すと、その範囲だけ流れて、歌った音の図（外れ音は赤）が出る。
+// 図のデータ（view）のない前の曲は、範囲を流すだけで図は出ない
+const accData = new Map();   // セクションの番号 → 判定の結果
+const accMark = (x, i) => {
+  const d = (x.meta || {}).key_result || {}; accData.set(i, d);
+  if (!(d.accidentals || []).length && !(d.modulations || []).length && !(d.undetermined || []).length) return "";
+  return `<button type="button" class="acc-mark" data-sec="${i}" aria-expanded="false" aria-label="転調・一時的な外れ音">!</button>`;
+};
+// 歌の速さ（早口度合い）: 1 秒あたりに歌う音の数と、ゆっくり（3 未満）・普通・早口（6 以上）。
+// 歌詞の時間合わせの結果だけで計算する（app/sing_speed.py。一瞬で終わる）。前に作った曲も、時間合わせが済んでいれば出る
+const speedText = (r, m) => "歌の速さ: " + (r ? (r.total ? [...r.parts, r.total].map(p => p.speed == null ? `${esc(p.name)} ${esc(p.label)}` : `${esc(p.name)} ${p.speed.toFixed(1)}（${esc(p.label)}）`).join(" / ") : "測れませんでした")
+  : (m || {}).lyric_timing ? "測っています…" : "歌詞の位置を合わせると出ます");
+async function speedShow(i, x) {
+  const el = $(`spd-${i}`), t = (x.meta || {}).lyric_timing;
+  if (!el || !t) return;
+  try {
+    const a = await fetch("/sing_speed", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({timing: t})});
+    if (!a.ok) throw new Error();
+    const j = await a.json();
+    if (el.isConnected) el.innerHTML = speedText(j);
+  } catch (e) { if (el.isConnected) el.textContent = "歌の速さ: 測れませんでした"; }
+}
+// 「!」のデータがない前の曲は、「今の判定で測り直す」を押すと、曲分離アプリと同じ判定で測る（worker/key_song.py。Mac の中だけで動く）
+const keyRuns = new Map();   // 測り直しの途中・失敗（曲 → {busy, error}）
+const keyAgain = (r, x) => {
+  if (((x.meta || {}).key_result || {}).heading) return "";
+  const busy = (keyRuns.get(`${r.id}/${x.name}`) || {}).busy;
+  return `<button type="button" class="key-again" data-k="${esc(`${r.id}/${x.name}`)}"${busy ? " disabled" : ""}>${busy ? "測り直しています（数分かかります）" : "今の判定で測り直す"}</button>`;
+};
+function keyAgainShow() {
+  document.querySelectorAll(".key-again").forEach(b => {
+    const s = keyRuns.get(b.dataset.k) || {}, er = b.closest(".song-sec").querySelector(".key-err");
+    b.disabled = !!s.busy; b.textContent = s.busy ? "測り直しています（数分かかります）" : "今の判定で測り直す";
+    er.hidden = !s.error; er.textContent = s.error || "";
+  });
+}
+async function keyAgainRun(k) {
+  if ((keyRuns.get(k) || {}).busy) return;
+  keyRuns.set(k, {busy: true}); keyAgainShow();
+  try {
+    const blob = await dbGetAudio(k);
+    if (!blob) throw new Error("音声データがありません");
+    const a = await fetch("/key_song", {method: "POST", body: blob}), id = await a.json();
+    if (!a.ok) throw new Error(id.error);
+    let j, miss = 0;
+    for (;;) {
+      try { j = await (await fetch("/key_song/" + id.id)).json(); miss = 0; }
+      catch (e) { if (++miss > 5) throw new Error("アプリのサーバーにつながりません"); j = {}; }
+      if (j.state === "done") break;
+      if (j.state === "error" || j.error) throw new Error(j.error);
+      await new Promise(res => setTimeout(res, 3000));
+    }
+    const r = runs.find(r => k.startsWith(r.id + "/")), x = r && r.songs.find(x => `${r.id}/${x.name}` === k);
+    if (!x) return;
+    const m = x.meta = x.meta || {};
+    if (m.bpm_judged == null) { const t = x.name.match(/_BPM(\d+)\.\w+$/); m.bpm_judged = t ? +t[1] : "—"; }
+    m.key_label = j.key_label; m.key_result = j.key_result;
+    await dbPutRun(r);
+    keyRuns.delete(k); renderList();
+    // 画面は「判定」の行だけ書き換える（再生中の曲・書きかけの相談を消さないため）
+    const b = [...document.querySelectorAll(".key-again")].find(b => b.dataset.k === k);
+    if (b) { const sec = b.closest(".song-sec"); b.closest(".judge-line").innerHTML = `判定: ${esc(judged(x) || "—")}${accMark(x, +sec.id.slice(4))}`; if (window.onresize) window.onresize(); }
+  } catch (e) { keyRuns.set(k, {error: e.message}); }
+  finally { keyAgainShow(); }
+}
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest(".key-again"); if (b && !b.disabled) keyAgainRun(b.dataset.k); });
+const accUI = {pop: null, btn: null, d: null, audio: null, shown: null, raf: 0, end: null, guide: null, token: 0};
+const accRangeOf = p => p.phrase || [Math.max(0, p.start - 3), p.start + p.dur + 1];   // 外れ音の 3 秒前〜終わって 1 秒後
+function accHtml(d) {
+  const out = [], mods = d.modulations || [];
+  if (mods.length) out.push(`<div class="keep">${mods.map(m => esc(`${fmtTime(m.start)}から${m.name}へ転調`)).join("\n")}</div>`);
+  (d.accidentals || []).forEach((a, i) => out.push(`<div><div>${esc(a.note)}</div>${a.places.map((p, j) => {
+    const [s, e] = accRangeOf(p);
+    return `<div>${p.text && /「/.test(p.text) ? `<div class="keep">${esc(p.text)}</div>` : ""}<button type="button" class="rng" data-p="${i}-${j}">▶ ${fmtTime(s)}〜${fmtTime(e)}の範囲内</button><div class="fig" data-f="${i}-${j}" hidden></div></div>`;
+  }).join("")}</div>`));
+  const u = d.undetermined || [];
+  if (u.length) out.push(`<div class="keep">判定できない所\n${u.map(z => esc(z.text || "")).join("\n")}</div>`);
+  return out.join("");
+}
+function accPlace() {
+  const {pop, btn} = accUI; if (!pop) return;
+  const r = btn.getBoundingClientRect(), gap = 8, h = pop.offsetHeight, w = pop.offsetWidth;
+  const up = window.innerHeight - r.bottom < h + gap && r.top > h + gap;
+  pop.style.top = (window.scrollY + (up ? r.top - h - 6 : r.bottom + 6)) + "px";
+  pop.style.left = (window.scrollX + Math.max(gap, Math.min(r.left, document.documentElement.clientWidth - w - gap))) + "px";
+}
+function accClose() {
+  if (!accUI.pop) return;
+  if (accUI.end !== null && accUI.audio) accUI.audio.pause();
+  accStopGuide(); cancelAnimationFrame(accUI.raf);
+  accUI.pop.remove(); accUI.btn.setAttribute("aria-expanded", "false");
+  Object.assign(accUI, {pop: null, btn: null, d: null, audio: null, shown: null, end: null});
+}
+function accOpen(btn) {
+  accClose();
+  const pop = document.createElement("div"); pop.className = "acc-pop";
+  const d = accData.get(+btn.dataset.sec) || {};
+  pop.innerHTML = accHtml(d); document.body.appendChild(pop); btn.setAttribute("aria-expanded", "true");
+  Object.assign(accUI, {pop, btn, d}); accPlace();
+  pop.addEventListener("click", e => {
+    const b = e.target.closest(".rng"); if (!b) return;
+    const [i, j] = b.dataset.p.split("-").map(Number), a = d.accidentals[i], p = a.places[j];
+    pop.querySelectorAll(".fig").forEach(f => { f.hidden = true; f.innerHTML = ""; });
+    accUI.shown = p.view ? {a, p, el: pop.querySelector(`[data-f="${b.dataset.p}"]`)} : null;
+    if (accUI.shown) { accUI.shown.el.hidden = false; accFig(accUI.shown); accPlace(); }
+    const [s, end] = accRangeOf(p); accPlay(s, s, end, p);
+  });
+}
+document.addEventListener("click", e => { const b = e.target.closest && e.target.closest(".acc-mark"); if (b) accUI.btn === b ? accClose() : accOpen(b); });
+document.addEventListener("mousedown", e => { if (accUI.pop && !accUI.pop.contains(e.target) && !accUI.btn.contains(e.target)) accClose(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") accClose(); });
+window.addEventListener("resize", accPlace);
+// 図に描くバー（赤いバーも）。範囲を流すときは、この音を曲に加えて鳴らす
+const accReds = p => !p.view || p.view.midi === null ? [] : ((p.view.red || []).length ? p.view.red : [[p.start, p.dur, p.view.midi]]).map(r => [r[0], r[1], r[2] ?? p.view.midi]);
+function accStopGuide() { accUI.token++; if (accUI.guide) { accUI.guide.audio.pause(); URL.revokeObjectURL(accUI.guide.url); accUI.guide = null; } }
+async function accBuildGuide(notes, start, end) {   // バーの音（三角波）を、範囲の分だけの WAV にする
+  const sr = 44100, off = new OfflineAudioContext(1, Math.ceil((end - start + .5) * sr), sr);
+  for (const [s, d, m] of notes) {
+    const a = Math.max(s, start) - start, b = Math.min(s + d, end) - start; if (b - a < .02) continue;
+    const o = off.createOscillator(), g = off.createGain(); o.type = "triangle"; o.frequency.value = 440 * 2 ** ((m - 69) / 12);
+    g.gain.setValueAtTime(0, a); g.gain.linearRampToValueAtTime(.25, a + .01); g.gain.setValueAtTime(.25, Math.max(a + .01, b - .02)); g.gain.linearRampToValueAtTime(0, b);
+    o.connect(g); g.connect(off.destination); o.start(a); o.stop(b + .01);
+  }
+  const x = (await off.startRendering()).getChannelData(0), n = x.length, ab = new ArrayBuffer(44 + n * 2), v = new DataView(ab);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x[i])) * 0x7fff, true);
+  const url = URL.createObjectURL(new Blob([ab], {type: "audio/wav"})), audio = new Audio(url);
+  await new Promise(r => { audio.addEventListener("canplaythrough", r, {once: true}); audio.load(); });
+  return {audio, url, start};
+}
+// at 秒から、範囲 [s, end] の終わりまで流す
+async function accPlay(at, s, end, p) {
+  const a = document.querySelector(`#ctrl-${accUI.btn.dataset.sec} audio`); if (!a) return;   // 曲をまだ読み込んでいない
+  accStopGuide(); const token = accUI.token;
+  const notes = p.view ? [...p.view.bars, ...accReds(p)] : [];
+  const g = notes.length ? await accBuildGuide(notes, s, end) : null;
+  if (token !== accUI.token || !accUI.pop) { if (g) URL.revokeObjectURL(g.url); return; }   // 作っている間に、別の範囲が押された・閉じられた
+  accUI.guide = g; accUI.audio = a; accUI.end = end; a.currentTime = at;
+  await a.play().catch(() => {});
+  if (g && token === accUI.token) {
+    g.audio.volume = a.muted ? 0 : a.volume; g.audio.currentTime = Math.max(0, a.currentTime - s);
+    await g.audio.play().catch(() => {});
+    [60, 250].forEach(ms => setTimeout(() => { if (accUI.guide !== g || g.audio.paused || a.paused) return; const df = g.audio.currentTime + s - a.currentTime; if (Math.abs(df) > .01) g.audio.currentTime -= df; }, ms));
+  }
+  cancelAnimationFrame(accUI.raf); accTick();
+}
+function accTick() {
+  const {audio: a, end} = accUI; if (!accUI.pop || !a) return;
+  if (end !== null && (a.paused || a.currentTime >= end)) {   // 範囲の終わり、または止められた
+    if (!a.paused) a.pause();
+    accStopGuide(); accUI.end = null;
+  }
+  if (accUI.shown) accFig(accUI.shown);
+  if (accUI.end !== null) accUI.raf = requestAnimationFrame(accTick);
+}
+const ACC_FLAT = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
+function accFig(sh) {
+  const {a, p, el} = sh, v = p.view, [t0, t1] = accRangeOf(p), reds = accReds(p), audio = accUI.audio || document.querySelector(`#ctrl-${accUI.btn.dataset.sec} audio`);
+  const ms = [...v.bars, ...reds].map(b => b[2]).concat(v.midi !== null ? [v.midi] : []);
+  if (!ms.length) { el.textContent = "この範囲では歌の高さを読めませんでした"; return; }
+  const now = audio ? audio.currentTime : 0, playing = accUI.end !== null;
+  const lo = Math.min(...ms), hi = Math.max(...ms), W = 460, L = 36, R = 4, ROW = Math.max(12, Math.min(18, 260 / (hi - lo + 1)));
+  const TOP = v.midi === null ? 6 : Math.max(6, 13 - (hi - v.midi + .05) * ROW), H = TOP + ROW * (hi - lo + 1);
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R), Y = m => TOP + (hi - m + .5) * ROW, px = X(Math.max(t0, Math.min(t1, now)));
+  let g = "";
+  for (let m = lo; m <= hi; m++) g += `<rect x="${L}" y="${Y(m) - ROW / 2}" width="${W - L - R}" height="${ROW}" fill="rgba(255,255,255,${m % 2 ? .1 : .03})"/><text x="16" y="${Y(m) + 3}" font-size="11" fill="rgba(255,255,255,.8)">${ACC_FLAT[m % 12]}${m % 12 ? "" : Math.floor(m / 12) - 1}</text>`;
+  for (const [bad, bs] of [[false, v.bars], [true, reds]]) for (const [s, d, m] of bs) {
+    const x = X(Math.max(s, t0)), w = Math.max(2, X(Math.min(s + d, t1)) - x), done = Math.max(0, Math.min(w, px - x)), y = Y(m) - ROW / 2;
+    g += `<rect x="${x}" y="${y}" width="${w}" height="${ROW}" rx="2" fill="${bad ? "rgba(248,113,113,.45)" : "rgba(96,165,250,.35)"}"/>`;
+    if (done > 0) g += `<rect x="${x}" y="${y}" width="${done}" height="${ROW}" rx="2" fill="${bad ? "#f87171" : "#7dd3fc"}"/>`;
+    if (bad) g += `<rect x="${x}" y="${y}" width="${w}" height="${ROW}" rx="2" fill="none" stroke="#fff"/>`;
+  }
+  if (v.midi !== null) g += `<text x="${Math.min(X(Math.max(...reds.map(r => r[0] + r[1]))) + 3, W - R - (a.note.length * 7 + 60))}" y="${Y(v.midi) - ROW * .45}" font-size="12" font-weight="bold" fill="#f87171">${esc(a.note)}（外れ音）</text>`;
+  g += `<line x1="${px}" x2="${px}" y1="${TOP}" y2="${H}" stroke="${playing ? "#fff" : "rgba(255,255,255,.35)"}" stroke-width="1.2"/><text x="${L}" y="${H + 14}" font-size="11" fill="rgba(255,255,255,.55)">${fmtTime(t0)}</text><text x="${W - R}" y="${H + 14}" text-anchor="end" font-size="11" fill="rgba(255,255,255,.55)">${fmtTime(t1)}</text>`;
+  if (!el.firstChild) {   // 枠とボタンは 1 回だけ作る（作り直すと、押した瞬間に消えてクリックにならない）
+    el.innerHTML = `<svg></svg><div class="ctl"><button type="button" aria-label="範囲の最初へ戻す">⏮</button><button type="button" class="pp2"></button></div><div class="note">図を押すと、押した所へ移ります（流している間はそこから流れます）。バーは歌った音の高さ、赤いバーが外れ音の ${esc(a.note)}。流している間は、曲に加えてバーの音も鳴ります</div>`;
+    const cur = () => accUI.audio || document.querySelector(`#ctrl-${accUI.btn.dataset.sec} audio`);
+    const go = t => { if (accUI.end !== null) accPlay(t, t0, t1, p); else { const c = cur(); if (c) { c.currentTime = t; accUI.audio = c; accFig(sh); } } };
+    el.querySelector("svg").onclick = e => { const r = e.currentTarget.getBoundingClientRect(); go(Math.max(t0, Math.min(t1 - .05, t0 + ((e.clientX - r.left) / r.width * W - L) / (W - L - R) * (t1 - t0)))); };
+    const [b0, b1] = el.querySelectorAll("button");
+    b0.onclick = () => go(t0);
+    b1.onclick = () => { const c = cur(); if (!c) return; if (accUI.end !== null) c.pause(); else accPlay(c.currentTime > t0 && c.currentTime < t1 - .05 ? c.currentTime : t0, t0, t1, p); };
+  }
+  const svg = el.querySelector("svg"); svg.setAttribute("viewBox", `0 0 ${W} ${H + 18}`); svg.innerHTML = g;
+  const b = el.querySelector(".pp2"), t = playing ? "■" : "▶"; if (b.textContent !== t) { b.textContent = t; b.setAttribute("aria-label", playing ? "止める" : "流す"); }
+}
 const songs = () => runs.flatMap(r => r.songs.map((x, i) => ({run: r, name: x.name, meta: x.meta, no: i + 1, of: r.songs.length})));
 const isEdit = r => !!(r.settings.form || {}).edit_request;
 // ---------- 曲のまとまり（最初の曲と、それを相談して直した曲）。曲一覧では 1 つ、曲の画面では下に順に並べる ----------
@@ -938,10 +1243,10 @@ const keyOf = (r, x) => `${r.id}/${x.name}`;
 const lyricsKey = s => (s || "").replace(/\s+/g, "");
 function sameLyricsRoot(r, x) {
   const f = r.settings.form || {}, mine = lyricsKey((x.meta || {}).lyrics);
-  if (f.auto_lyrics || !mine) return null;
+  if (f.auto_lyrics || !mine || isBgm(r)) return null;   // BGM は歌詞の欄がどれも同じなので、まとめない
   for (const rr of [...runs].sort((a, b) => a.id.localeCompare(b.id))) {
     if (rr.id >= r.id) break;
-    if (isEdit(rr)) continue;
+    if (isEdit(rr) || isBgm(rr)) continue;
     for (const y of rr.songs) if (lyricsKey((y.meta || {}).lyrics) === mine) return rootKeyOf(rr, y);
   }
   return null;
@@ -976,8 +1281,8 @@ function openFirstSong(runId) {
 }
 function renderList() {
   setTimeout(ensureTitles, 0);
-  const gs = [...groups().entries()];
-  $("countText").textContent = `保存済み ${gs.length}曲`;
+  const gs = [...groups().entries()].filter(([, vs]) => isBgm(vs[0].run) === (kind === "bgm"));   // 歌と BGM は別々の一覧
+  $("countText").textContent = `${kind === "bgm" ? "BGM" : "歌"} 保存済み ${gs.length}曲`;
   const ul = $("list");
   ul.innerHTML = "";
   if (status.running) {
@@ -1002,7 +1307,7 @@ function renderList() {
     li.querySelector(".del").onclick = e => { e.stopPropagation(); deleteGroup(key); };
     ul.appendChild(li);
   }
-  if (!gs.length && !status.running) ul.innerHTML = '<li class="text-[1.3rem] text-white/50 px-2 py-4 leading-relaxed">まだ曲がありません。「新しく作る」から生成してください。</li>';
+  if (!gs.length && !status.running) ul.innerHTML = `<li class="text-[1.3rem] text-white/50 px-2 py-4 leading-relaxed">まだ${kind === "bgm" ? "BGM" : "曲"}がありません。「新しく作る」から生成してください。</li>`;
 }
 
 // ---------- 作った曲（1曲） ----------
@@ -1049,8 +1354,9 @@ async function renderSong(runId, name) {
   if (!vs.length) { box.innerHTML = '<div class="empty">この曲は見つかりません。</div>'; return; }
   summarizePast(vs);   // 過去の修正の「修正の指示」を、要約に直す（裏で）
   box.innerHTML = vs.map((v, i) => sectionHtml(v.run, v.x, i, i === vs.length - 1)).join("");
-  const folds = () => vs.forEach((v, i) => { const sec = $(`sec-${i}`); if (sec) setupCondFold(sec.querySelector(".cond-box"), sec.querySelector(".cond-more")); });
-  folds();
+  const folds = () => vs.forEach((v, i) => { const sec = $(`sec-${i}`); if (sec) setupCondFold(sec.querySelector(".cond-box"), sec.querySelector(".cond-more"), sec.querySelector(".judge-line"), sec.querySelector(".speed-line")); });
+  folds(); keyAgainShow();
+  vs.forEach((v, i) => speedShow(i, v.x));
   window.onresize = folds;   // 画面の幅が変わると折り返しの行数も変わるので、測り直す
   vs.forEach((v, i) => { $(`sec-${i}`).querySelector(".del-sec").onclick = () => deleteSong(v.run, v.x.name); });
   vs.forEach((v, i) => { const pb = $(`past-${i}`); if (pb) pastChat(pb, v.x); });   // その曲で相談した内容（読むだけ・全部表示）
@@ -1061,8 +1367,7 @@ async function renderSong(runId, name) {
     $("chatSend").onclick = () => sendChat(last.run, last.x);
     { const ta = $("chatIn"); const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; }; ta.addEventListener("input", grow); }
     $("chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(last.run, last.x); } };
-    setupManual(last.run, last.x);
-    setupChatRef(last.run, last.x);
+    if (!isBgm(last.run)) { setupManual(last.run, last.x); setupChatRef(last.run, last.x); }   // BGM は、文章での相談だけ
   }
   // 開いたときは、一番新しい曲の頭から（プレーヤーと歌詞を出し終わると上のセクションが伸びるので、最後にもう一度合わせる）
   const atChat = !!window._openAtChat; window._openAtChat = false;
@@ -1122,7 +1427,7 @@ function secLabel(r, x, i) {
 function sectionHtml(r, x, i, latest) {
   const f = r.settings.form || {}, t = r.settings.timing || {};
   const meta = x.meta || {};
-  const lyrics = meta.lyrics || (f.auto_lyrics ? "" : f.lyrics) || "";
+  const bgm = isBgm(r), lyrics = bgm ? "" : meta.lyrics || (f.auto_lyrics ? "" : f.lyrics) || "";
   const canEdit = latest && !!(meta.abc && meta.style && meta.lyrics);
   const edit = r.edit || {};
   return `<section class="song-sec${i ? " later" : ""}" id="sec-${i}">
@@ -1130,14 +1435,17 @@ function sectionHtml(r, x, i, latest) {
     <div class="run-head">${esc(songTitle(r, x))}</div>
     <div class="cond-box"><div class="cond-inner">
     <div class="run-cond spec"><span>指定:</span><div>
-      <div>${esc(condText(r.settings))}${isEdit(r) ? "" : " / " + (f.auto_lyrics ? "歌詞おまかせ" : "歌詞あり")}</div>
+      <div>${esc(condText(r.settings))}${isEdit(r) ? "" : " / " + (bgm ? "BGM" : f.auto_lyrics ? "歌詞おまかせ" : "歌詞あり")}</div>
       ${isEdit(r) ? "" : `<div class="keep-lines">${esc(f.prompt ?? f.caption ?? "")}</div>`}
       ${!isEdit(r) && f.reference_name ? `<div>参考曲: ${esc(f.reference_name)}</div>` : ""}
     </div></div>
     ${isEdit(r) ? `<div class="run-cond keep-lines">修正の指示:${String(f.edit_request || "").includes("\n") ? "\n" : " "}${esc(jaTags(f.edit_request))}</div>
+      ${bgm ? `<div class="run-cond">作り直し方: ${meta.keep_sec ? `${fmtTime(meta.keep_sec)} から先だけを作り直し（それより前は元の曲の音のまま）` : "曲全体を作り直し"}</div>` : ""}
       ${meta.spliced === true || meta.spliced === false ? `<div class="run-cond">作り直し方: ${meta.spliced ? "変えた部分だけを元の曲に差し替え" : "曲全体を作り直し"}</div>` : ""}` : ""}
-    <div class="run-cond">判定: ${esc(judged(x) || "—")}</div>
     </div></div>
+    <div class="run-cond judge-line">${bgm ? `楽譜: ${esc(judged(x))} / 長さ ${fmtTime(meta.length || 0)}` : `判定: ${esc(judged(x) || "—")}${accMark(x, i)}${keyAgain(r, x)}`}</div>
+    <div class="field-err key-err" hidden></div>
+    ${lyrics ? `<div class="run-cond speed-line" id="spd-${i}">${speedText(null, meta)}</div>` : ""}
     <button type="button" class="cond-more" hidden>すべて表示</button>
     <div class="panel mt"><div class="song-ctrl" id="ctrl-${i}" style="margin-top:0"></div></div>
     ${lyrics ? `<div class="panel"><h2>歌詞${lyricsBy(f, r.settings.writer)}</h2>
@@ -1145,7 +1453,7 @@ function sectionHtml(r, x, i, latest) {
     ${canEdit ? `<div class="panel">
       <h2 id="chatTitle">この曲を ${esc(aiName)} と相談して直す</h2>
       <!-- 参考曲は「文章で直す」「選んで直す」の両方に効く（2026-12-03 ユーザー） -->
-      <div class="ref-row" style="margin-bottom:1rem">
+      <div class="ref-row" style="margin-bottom:1rem${bgm ? ";display:none" : ""}">
         <span class="hint" style="margin:0">参考曲</span>
         <label class="btn-sub" for="chatRefFile" id="chatRefPick">ファイルを選ぶ</label>
         <input type="file" id="chatRefFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
@@ -1154,7 +1462,7 @@ function sectionHtml(r, x, i, latest) {
       </div>
       <div class="ref-part" id="chatRefPart" hidden style="margin-bottom:1rem"></div>
       <div class="field-err" id="chatRefErr" hidden style="margin-bottom:1rem"></div>
-      <div class="tabs"><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
+      <div class="tabs"${bgm ? ' style="display:none"' : ""}><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
       <div id="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
           <div class="mopts" id="mWhere"><span class="hint">読み込んでいます…</span></div>
@@ -1170,11 +1478,11 @@ function sectionHtml(r, x, i, latest) {
       <div id="tabChat">
       <div class="chat" id="chat"></div>
       <div class="chat-row">
-        <textarea id="chatIn" rows="2" placeholder="2番のサビの歌詞をもっと勢いのある感じにして"></textarea>
+        <textarea id="chatIn" rows="2" placeholder="${bgm ? "1:03以降のハープを控えめにして" : "2番のサビの歌詞をもっと勢いのある感じにして"}"></textarea>
         <button class="btn-sub" id="chatSend" type="button">送る</button>
       </div>
       <div class="field-err" id="chatErr" hidden></div>
-      <div class="hint">メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、Claude がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。</div>
+      <div class="hint">${bgm ? `楽器・弾き方・雰囲気、速さ、キー、メロディ、タイトルを相談できます。${meta.tokens ? "「1:03から先だけ」のように、途中から最後までを作り直すこともできます（それより前は元の音のまま残ります）。" : "この曲は、途中から作り直すためのデータを残す前に作ったので、作り直しは曲全体になります。"}楽器を1つだけ変えることはできず、作り直した所はほかの楽器の弾き方も変わります。直した曲は、この画面の一番下に足します（この曲はそのまま残ります）。Enter で改行、⌘+Enter で送信。` : `メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。Claude が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、Claude がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。`}</div>
       </div>
     </div>` : ""}
     ${!canEdit && (x.chat || []).some(m => m.text && !m.started) ? `<div class="panel"><h2>この曲で相談した内容</h2>
@@ -1184,10 +1492,12 @@ function sectionHtml(r, x, i, latest) {
     <div style="text-align:right;margin-top:2rem"><button class="btn-sub del-sec" type="button">このセクションを削除</button></div>
   </section>`;
 }
-// 「指定:〜判定:」が合わせて 5 行（画面での折り返しも数える）を超えるときは、5 行だけ見せて「すべて表示」で開く
-function setupCondFold(box, btn) {
+// 「指定:〜判定:」が合わせて 5 行（画面での折り返しも数える）を超えるときは、5 行だけ見せて「すべて表示」で開く。
+// 「判定」と「歌の速さ」の行はいつも見せる（たたむと、判定と「!」が隠れていた。2026-12-25）。たたむのは「指定」「修正の指示」だけで、判定と合わせて 5 行にする
+function setupCondFold(box, btn, judge, speed) {
   if (!box || !btn) return;
   box.classList.remove("folded"); box.style.maxHeight = "";
+  const max = Math.max(1, 5 - [judge, speed].reduce((n, e) => n + (e ? Math.max(1, Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight))) : 0), 0));
   // 画面に出ている文字の行を、上から 1 行ずつ数える（折り返しも 1 行。空の行も数える）
   const range = document.createRange();
   range.selectNodeContents(box);
@@ -1198,8 +1508,8 @@ function setupCondFold(box, btn) {
     if (r) r.bottom = Math.max(r.bottom, rc.bottom); else rows.push({ top: rc.top, bottom: rc.bottom });
   }
   rows.sort((a, b) => a.top - b.top);
-  if (rows.length <= 5) { btn.hidden = true; return; }
-  const limit = Math.ceil(rows[4].bottom - top) + 1;   // 5 行目の下まで
+  if (rows.length <= max) { btn.hidden = true; return; }
+  const limit = Math.ceil(rows[max - 1].bottom - top) + 1;   // 見せる最後の行の下まで
   const fold = on => {
     box.classList.toggle("folded", on); box.style.maxHeight = on ? limit + "px" : "";
     btn.textContent = on ? "すべて表示" : "閉じる";
@@ -1307,6 +1617,11 @@ function yue2InputOf(r, x) {
   else { const h = yue2HeadOf(meta); if (h) d.abc_head = h; }
   return d;
 }
+// ご指示が、どの英語になって YuE2 に渡ったか（抜けていないことはアプリが確かめてある。英語の意味が合っているかを見て確かめるための一覧）
+function ordersHtml(r) {
+  const o = r.settings.orders || [];
+  return o.length ? `<div class="k" style="margin-top:.8rem">ご指示 → 渡した英語</div><pre>${o.map(q => `${esc(q.ja)} → ${esc(q.en)}`).join("\n")}</pre>` : "";
+}
 function flowHtml(r, x) {
   const inp = yue2InputOf(r, x);
   if (!inp) return "";
@@ -1315,13 +1630,16 @@ function flowHtml(r, x) {
     style: ["曲調の指示（英語）", isEdit(r) ? "元の曲の指示。修正の相談で変えたときは、相談相手の AI が書き直したもの" : `${w} が、ご指示の文から作成`],
     lyrics: ["歌詞。YuE2 はこの言葉をそのまま歌う", isEdit(r) ? "元の曲の歌詞。修正の相談で変えたときは、相談相手の AI が書き直したもの" : f.auto_lyrics ? `${w} が作成` : "ご自分の歌詞（見出しだけアプリが英語に置き換え）"],
     abc_head: ["楽譜の書き出し。K: がキー、Q: が BPM。YuE2 はこの続きから楽譜を書くので、キーと BPM が固定される", "アプリが、ご指示から読み取ったキーと BPM で作成"],
+    section_keys: ["区切りごとのキー。YuE2 が楽譜を書いている途中、その区切りの頭でこのキーを書き足し、続きを書かせる", "アプリが、ご指示から読み取ったキーで作成"],
+    speed_plan: ["早口・ゆったりにする区切り。YuE2 に楽譜を何通りも書かせ、その速さになる楽譜の続きだけを書かせる", "アプリが、ご指示から読み取って作成"],
     abc: ["楽譜（ABC 形式）全体。YuE2 はこの楽譜どおりに音にする", "元の曲の楽譜に、修正の内容をアプリが当てはめたもの"],
     cot: ["full = YuE2 にまず楽譜を書かせてから、音にする", "アプリが常に full を指定"],
     seed: ["乱数の番号。同じ条件と同じ番号なら、同じ曲になる", "アプリがランダムに決めた番号"],
   };
-  const order = ["style", "lyrics", "abc_head", "abc", "cot", "seed"].filter(k => k in inp);
+  if (isBgm(r)) { what.lyrics = ["歌詞の欄。区切りの見出しだけで、歌う言葉はない", "アプリが、楽譜の区切りと同じ見出しを並べたもの"]; what.abc = ["楽譜（ABC 形式）全体。YuE2 はこの楽譜をもとに音にする", "YuE2 が書いた楽譜の中から、歌のパートが空のものをアプリが選んだもの（音符は書き換えていない）"]; }
+  const order = ["style", "lyrics", "abc_head", "section_keys", "speed_plan", "abc", "cot", "seed"].filter(k => k in inp);
   const items = order.map(k => `<div class="step"><h3><code>${k}</code>: ${esc(what[k][0])}</h3>
-    <div class="k">作成: ${esc(what[k][1])}</div><pre>${esc(String(inp[k]))}</pre></div>`).join("");
+    <div class="k">作成: ${esc(what[k][1])}</div><pre>${esc(k === "section_keys" ? Object.entries(inp[k]).map(([n, v]) => `${TAG_JA[n] || n}: ${v}`).join("\n") : k === "speed_plan" ? Object.entries(inp[k]).map(([n, v]) => `${TAG_JA[n] || n}: ${v === "fast" ? "早口" : "ゆったり"}`).join("\n") : String(inp[k]))}</pre>${k === "style" && !isEdit(r) ? ordersHtml(r) : ""}</div>`).join("");
   return `<details class="flow"><summary>YuE2 への渡し方（${esc(w)} → YuE2）</summary>
     <div class="k" style="margin-top:1rem">YuE2 のプログラムの関数に、次の ${order.length} つの項目を引数として直接渡して実行しています。
     ${meta_note(x)}</div>
@@ -1370,7 +1688,7 @@ function renderLyrics(r, x, audio, box, note) {
   const m = x.meta || {};
   const tkey = keyOf(r, x);
   cancelAnimationFrame(karaokeTimers.get(tkey));
-  const again = () => { if (box.isConnected) renderLyrics(r, x, audio, box, note); };   // 合わせ終わったら、その曲の歌詞だけ描き直す
+  const again = () => { if (box.isConnected) { renderLyrics(r, x, audio, box, note); speedShow(+box.id.slice(4), x); } };   // 合わせ終わったら、その曲の歌詞だけ描き直す
   if (!m.lyric_timing) {
     plainLyrics(box, m.lyrics);
     note.textContent = "歌っている位置を合わせています…（1〜2分ほどで、歌っている言葉が光るようになります）";
@@ -1443,6 +1761,7 @@ function renderLyrics(r, x, audio, box, note) {
 async function alignLyrics(r, x, onDone, note) {
   const key = `${r.id}/${x.name}`;
   if (aligning.has(key)) return;
+  if (gpu === "kaggle") { if (note && note.isConnected) note.textContent = "歌詞の時間合わせは Modal で動くため、設定で Kaggle を選んでいる間は行いません。"; return; }
   aligning.add(key);
   try {
     const blob = await dbGetAudio(key);
@@ -1531,9 +1850,9 @@ function renderChat(r, x) {
       b.onclick = () => requestEdit(r, x, m);
       d.appendChild(document.createElement("br"));
       // Modal の料金の見積もり（ボタンのすぐ上に出す。Modal を使わなくなったら、この行を消す）
-      { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.style.margin = ".4rem 0 .8rem"; c.textContent = m.modal_cost || ""; d.appendChild(c);
-        fetch("/modal_cost_edit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ops: m.ops, abc: (x.meta || {}).abc || ""})})
-          .then(r_ => r_.json()).then(j_ => { if (j_.text) { m.modal_cost = j_.text; c.textContent = j_.text; } }).catch(() => {}); }
+      { const c = document.createElement("div"); c.className = "msg-note"; c.style.whiteSpace = "pre-line"; c.style.margin = ".4rem 0 .8rem"; c.textContent = gpu === "kaggle" ? "" : m.modal_cost || ""; d.appendChild(c);
+        fetch("/modal_cost_edit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({gpu, bgm: isBgm(r), ops: m.ops, abc: (x.meta || {}).abc || ""})})
+          .then(r_ => r_.json()).then(j_ => { if (j_.text) { if (gpu === "modal") m.modal_cost = j_.text; c.textContent = j_.text; } }).catch(() => {}); }
       d.appendChild(b);
     }
     box.appendChild(d);
@@ -1906,7 +2225,7 @@ async function requestEdit(r, x, m, requestText) {
   const resp = await fetch("/edit", {method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({request: asked || "修正", song_title: title, meta: x.meta, audio_b64: b64, ops: otherOps, summary: m.text,
       edit_root: rootKeyOf(r, x), edit_parent: keyOf(r, x), new_title: titleOp ? titleOp.title.trim() : "",
-      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
+      summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), gpu, reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
   const j = await resp.json();
   if (!resp.ok) { editErr(j.error || "作り直しを始められませんでした"); return; }
   x.chat = x.chat || [];

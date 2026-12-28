@@ -173,3 +173,33 @@ def splice(orig_path, new_path, sections, out_path, orig_timing=None):
     if len(back) != len(orig) or not np.array_equal(back[keep], orig[keep]):
         raise SpliceError("差し替えた曲で、修正していない部分が元の曲と一致しませんでした")
     return {"offset": off / sr, "sections": used}
+
+
+def join_from(orig_path, new_path, sec, out_path):
+    """BGM の「ここから先」の修正: sec より前は元の曲の音をそのまま使い、sec から先を作り直した曲にする（FLAC で保存）。
+    作り直した曲は、sec の前の部分も同じ音の記号から作ってあるので、sec の直前 1 秒の波形で位置を合わせ、0.08 秒重ねてつなぐ。
+    直前の波形が元の曲と似ていなければ SpliceError。返り値: つなぎ目の一致（1 が同じ）"""
+    sr = rate_of(orig_path)
+    orig, new = load16(orig_path, sr), load16(new_path, sr)
+    c, w, m = int(sec * sr), int(0.08 * sr), int(0.05 * sr)
+    if c < sr + m or c > len(orig) or c + m + sr > len(new):
+        raise SpliceError(f"{sec:.1f}秒からは作り直せません（曲の長さが合いません）")
+    x = orig[c - sr:c].astype(np.float64).mean(1)
+    y = new[c - sr - m:c + m].astype(np.float64).mean(1)
+    x -= x.mean()
+    dot = np.fft.irfft(np.fft.rfft(y, 4 * sr) * np.conj(np.fft.rfft(x, 4 * sr)), 4 * sr)[:2 * m + 1]
+    e = np.concatenate([[0.0], np.cumsum(y ** 2)])
+    r = dot / np.sqrt((x ** 2).sum() * (e[sr:sr + 2 * m + 1] - e[:2 * m + 1]) + 1e-9)
+    d = int(np.argmax(r)) - m
+    if (x ** 2).mean() > 100 and r.max() < 0.7:   # ほぼ無音の所では波形を比べられないので、そのままつなぐ
+        raise SpliceError("作り直した曲の手前の部分が元の曲と合わず、自然につなげませんでした")
+    if (x ** 2).mean() <= 100:
+        d = 0
+    t = np.sin(np.linspace(0, np.pi / 2, w))[:, None] ** 2
+    mix = orig[c - w:c] * (1 - t) + new[c - w + d:c + d] * t
+    out = np.concatenate([orig[:c - w], np.clip(np.round(mix), -32768, 32767).astype(np.int16), new[c + d:]])
+    sf.write(out_path, out, sr, format="FLAC", subtype="PCM_16")
+    back, _ = sf.read(out_path, dtype="int16", always_2d=True)
+    if not np.array_equal(back[:c - w], orig[:c - w]):
+        raise SpliceError("残すはずの部分が元の曲と一致しませんでした")
+    return float(r.max())

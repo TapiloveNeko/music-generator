@@ -903,8 +903,10 @@ def ctc_align(v16k, items, em=None, vocab=None, silent=None):
         if prev is not None:
             units[ui]["t"] = round(prev["t"] + 0.15, 2)
             done.add((li, ui))
-    n = sum(1 for _, units in items for u in units if u["text"].strip())
-    return len([1 for (li, ui) in done if items[li][1][ui]["text"].strip()]) / max(1, n)
+    # 割合は、音を探す文字だけで数える。「っ」「ゃ」や「！」『』などはもともと時間が付かないので、数に入れない
+    # （2026-12-25: 「ライメイ!ブルートレイン」は「っ」「ー」「！」が多く、全部の音に時間が付いているのに 88% と数えられ、合わせられない扱いになっていた）
+    want = {(li, ui) for li, (_, units) in enumerate(items) for ui, r in enumerate(romanize_line(units)) if r and units[ui]["text"].strip()} | done
+    return len([1 for (li, ui) in done if items[li][1][ui]["text"].strip()]) / max(1, len(want))
 
 
 UNSURE_EVIDENCE = -3.0   # 行の言葉の「確からしさ」（対数）の中央値がこれより低い行は、発音合わせの手がかりが弱い

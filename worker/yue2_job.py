@@ -25,6 +25,7 @@ import torch
 import abc_edit
 import abc_tools
 import llm
+import section_keys as skeys
 from check_song import analyze
 from vocal_check import vocal_ratio
 
@@ -206,6 +207,18 @@ def _write_score_ranged(p, req, head, seed, rng):
     abc_ids = p.tokenizer.encode(text)   # コードを差し込んだ楽譜と同じく、楽譜から作ったトークンにする
     return text, SymbolicPlan(req, text, abc_ids, token_prefixes(req, p.tokenizer, abc_ids),
                               {"seconds": time.time() - t0, "output_tokens": len(abc_ids), "rejected": rejected}, False)
+
+
+def _write_score_keys(p, style, lyrics, seed, cfg, head, key, scale, plan_keys, rng, times, speed=None):
+    """区切りごとにキーが違う楽譜を YuE2 に書かせる（section_keys.py）。(依頼, 楽譜, 計画)。書けなければ KeyScoreMismatch（音にしない）"""
+    t0 = time.time()
+    req = p._request(style, lyrics, cot="full", seed=seed, cfg_scale=cfg)
+    abc, info = skeys.write(p, req, head, plan_keys, key + ("m" if scale == "minor" else ""), lyrics, seed, rng=rng, log=log, speed=speed)
+    gc.collect(); torch.cuda.empty_cache()
+    times["section_keys"] = {"秒": round(time.time() - t0), "区切り": info}
+    req = p._request(style, lyrics, cot="full", seed=seed, abc=abc, cfg_scale=cfg)   # 書けた楽譜をそのまま歌わせる（試験と同じ渡し方）
+    plan = p.plan(request=req)
+    return req, plan.abc, plan
 
 
 def _fit_to_reference(p, style, lyrics, seed, cfg, head, req, abc, plan, rng, times):
@@ -854,7 +867,7 @@ def _stepwise_semantic(p, req, plan, lyrics, targets, bpm, keep_tokens=None, spe
     return SemanticResult(plan, kept + new, {}, False), st_log
 
 
-def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melody_shift=0, range_target=None, keep_tokens=None, stepwise=None):
+def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melody_shift=0, range_target=None, keep_tokens=None, stepwise=None, section_keys=None, synth=None):
     """abc があればその楽譜で、なければ head（冒頭）に続けて YuE2 に楽譜を書かせてから、音にする。(音, 楽譜, 時間)"""
     from yue2.pipeline import SymbolicPlan
     from yue2.protocol import token_prefixes
@@ -866,6 +879,8 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         req = p._request(style, lyrics, cot="full", seed=seed, abc=abc, cfg_scale=cfg)
         plan = p.plan(request=req)
         abc = plan.abc
+    elif section_keys:   # {"key", "scale", "plan"}: 区切りごとにキーを変える（2026-12-25）
+        req, abc, plan = _write_score_keys(p, style, lyrics, seed, cfg, head, section_keys["key"], section_keys["scale"], section_keys["plan"], range_target, times, section_keys.get("speed"))
     elif chords and _constrained(p, style, lyrics, seed, cfg, head, chords, times):
         req, abc, plan = times.pop("_result")
     else:
@@ -912,6 +927,9 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         sem = p.generate_semantic(plan)
     times["semantic"] = time.time() - t
     sem_tokens = list(sem.tokens)
+    if synth:   # {"style", "seed"}: 音にするときだけ、元の曲の曲調の指示と乱数を使う（BGM の「ここから先」の修正で、残した部分の音を元の曲とそろえる）
+        from yue2.pipeline import SemanticResult
+        sem = SemanticResult(p.plan(request=p._request(synth["style"], lyrics, cot="full", seed=synth["seed"], abc=abc, cfg_scale=cfg)), sem_tokens, {}, False)
     gc.collect(); torch.cuda.empty_cache()
     t = time.time()
     if big_gpu():
@@ -921,7 +939,7 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
         torch.cuda.set_per_process_memory_fraction(1.0, 0)
         model = p._load_model(for_nar=True)
         # T4 では注意機構の計算を小分けにし、使わない部分は CPU に逃がしてメモリを節約する
-        lat = nar_synth(model, sem.plan.prefix, sem.tokens, req.seed, steps=p.generation_config.ode_steps,
+        lat = nar_synth(model, sem.plan.prefix, sem.tokens, sem.plan.request.seed, steps=p.generation_config.ode_steps,
                         context=p.generation_config.context, offload_ar=True, query_chunk_size=512).detach().float().cpu().numpy()
     times["synth"] = time.time() - t
     t = time.time()
@@ -935,28 +953,142 @@ def render(style, lyrics, seed, abc=None, head=None, cfg=CFG, chords=None, melod
     return audio, abc, out_t
 
 
-def judge(wav, key, scale, bpm):
-    k, s, st, b = analyze(wav)
-    vr = vocal_ratio(wav)
-    ok_key = key is None or (abc_edit.tonic(k) == abc_edit.tonic(key) and s == scale)
+_KEY_CACHE = {}   # 判定した曲の、キーの判定に使った測定（add_timing で外れ音の場所を歌詞で付けるのに使う）
+
+
+def key_judge(stems, sr):
+    """耳に近いキーの判定（keyjudge.py。曲全体で判定し、歌声の転調・外れ音も含む）。Essentia は使わない
+    （2026-12-05: Essentia はゴールデンタイムラバーの歌声を C マイナーと誤判定した。新しい判定は 8 曲でユーザーの耳と一致）"""
+    import librosa
+    import keyjudge
+    to = lambda a, r: librosa.resample(np.asarray(a, dtype=np.float32), orig_sr=sr, target_sr=r)
+    acc = sum(stems[k] for k in ("other", "guitar", "piano") if k in stems)   # 曲分離アプリ（key_analysis.judge_key）と同じ
+    v16 = to(stems["vocals"], 16000)
+    # 歌声だけの判定に使う歌声の高さ（RMVPE）は、今の判定の測定と同時に裏で読む（曲分離アプリ key_analysis.judge_key と同じ）
+    vp = {}
+    th = None
+    try:
+        import vocal_pitch
+        th = vocal_pitch.start(v16, int(len(v16) / 16000 / keyjudge.HOP) + 1)
+    except Exception as e:
+        vp["err"] = e
+    M = keyjudge.measure(v16, to(stems["bass"], 16000), to(acc, 22050))
+    M["vocals16"] = v16   # 歌詞の位置合わせで使い回す
+    kj = keyjudge.judge(M)
+    # 曲の構成（sections.py。music-separator と同じ）を推定して、長調・短調をサビで決め、区切りごとの長調・短調（例: A メロだけ F マイナー）も出す
+    # （2026-12-06: 構成を使わないと、アイムアビリーバーが伴奏に引っぱられて C マイナーと判定された。曲分離アプリと同じ判定にそろえる）
+    try:
+        import sections
+        s22 = {k: to(v, 22050) for k, v in stems.items()}
+        bd = sections.downbeats(s22)   # 拍は「!」の図のバーにも使うので M に残す（estimate の中で読むものと同じ）
+        if bd is not None:
+            M["bt_beats"], M["bt_downbeats"] = bd
+        kj["sections"] = sections.estimate(s22, M, kj)
+        keyjudge.apply_sections(M, kj, kj["sections"])
+    except Exception as e:
+        print("曲の構成を推定できませんでした:", e, flush=True)
+    # 表示するキーと転調は歌声だけの判定（曲分離アプリと同じ関数 keyjudge.use_vocal_only。歌声と楽器を合わせた判定は kj["combined"] に残す）
+    vm_ = None
+    if th is not None:
+        try:
+            import vocal_pitch
+            vm_ = vocal_pitch.result(th)
+            if vm_ is not None:
+                M["rm"] = vm_   # 「!」の図のバーにも使う
+        except Exception as e:
+            vp["err"] = e
+    keyjudge.use_vocal_only(M, kj, kj.get("sections"), vm_, vp.get("err"))
+    return M, kj
+
+
+def judge(wav, key, scale, bpm, keys_plan=None, abc=None, lyrics=None):
+    """keys_plan（区切りごとのキー）があれば、キーの合否は曲全体の一番長いキーではなく、区切りごとの歌声の高さで決める（section_keys.judge_voice）"""
+    import keyjudge
+    from vocal_check import separate_for_key, ratio_from_stems
+    _, _, _, b = analyze(wav)   # BPM は Essentia のまま（キーは使わない）
+    # キーの判定は、曲分離アプリと同じ 6 つに分けた音で行う（2026-12-06: 4 つに分けた音では 8 曲 × 2 通り中 4 回誤った
+    # （イマジネーションに余分な B♭ MAJOR、Into the Frontier が E MINOR、ゴールデンタイムラバーの F MINOR が出ない）。
+    # 6 つに分けた音では 8 曲 × 4 通りすべて正解）
+    stems, sr = separate_for_key(wav)
+    vr = ratio_from_stems(stems, sr)
+    M, kj = key_judge(stems, sr)
+    _KEY_CACHE[wav] = (M, kj)
+    # 表記（key_label）はキーを出てきた順に並べる。指定のキーで歌えているかは、一番長く歌っているキーで見る（kj["longest"]。2026-12-24）
+    kl = kj.get("longest") or kj
+    k = keyjudge.ASCII[kl["key"]["tonic"]]
+    s = kl["key"]["mode"]
+    novoc = kj.get("no_vocals") or kj.get("vocal_failed")   # 歌声が検出できない・読めない: 歌声だけのキー判定ができないので不合格
+    ok_key = not novoc and (key is None or (abc_edit.tonic(k) == abc_edit.tonic(key) and s == scale))
+    if not ok_key and not novoc and kl["key"].get("ambiguous"):
+        # 長調・短調を決められなかった（例: G MAJOR / E MINOR）: 指定がどちらの候補でも合格にする
+        r0 = kl["scale_root"]
+        cand = {(r0, "major"), ((r0 + 9) % 12, "minor")}
+        ok_key = (abc_edit.tonic(key) % 12, scale) in cand
+    rows = None
+    if keys_plan and not novoc:
+        notes = [(float(n[0]), float(n[1]), int(n[2])) for n in keyjudge.ear_notes(M, int(kl["scale_root"]))]
+        ok_key, rows = skeys.judge_voice(abc, notes, keys_plan, key + ("m" if scale == "minor" else ""), lyrics)
+        log("区切りごとのキーの判定:", json.dumps(rows, ensure_ascii=False))
     ok_bpm = bpm is None or abs(b - bpm) <= 3
     fails = []   # 何で落ちたか（画面にそのまま出す）
-    if not ok_key:
-        fails.append(f"キーが {k} {s} と判定された（指定 {key} {scale}）")
+    if rows is not None:
+        fails += [f"{r['区切り']}のキー違い（指定 {r['キー']}）" for r in rows if not r["合った"]] or ([] if ok_key else ["キーを確かめる区切りがない"])
+    elif not ok_key:
+        fails.append("歌声が検出できず、キーを判定できなかった" if kj.get("no_vocals") else "歌声の高さを読めず、キーを判定できなかった" if kj.get("vocal_failed")
+                     else f"キーが {kj['label']} と判定された（指定 {key} {scale}）")
     if not ok_bpm:
         fails.append(f"BPM が {b} と判定された（指定 {bpm}・±3 まで）")
     if vr < 0.2:
         fails.append(f"歌声の割合が {vr * 100:.0f}%（20% 以上で合格。歌がほとんど入っていない）")
-    return ok_key and ok_bpm and vr >= 0.2, {"key_judged": f"{k} {s}", "bpm_judged": b, "vocal": round(vr, 2), "judge_fail": fails}
+    return ok_key and ok_bpm and vr >= 0.2, {"key_judged": f"{k} {s}", "key_label": kj["label"], "key_result": keyjudge.to_json(kj),
+                                             "bpm_judged": b, "vocal": round(vr, 2), "judge_fail": fails,
+                                             **({"section_key_check": rows} if rows is not None else {})}
+
+
+def add_views(wav, meta, mora_lines=None):
+    """画面の「!」に出す、外れ音を流す範囲と図のデータを key_result に付ける（key_analysis.add_ranges。曲分離アプリと同じ計算）。
+    文字の始まりは、曲分離アプリでは歌詞を聞き取って当てるが、ここでは歌詞が分かっているので、歌詞の時間合わせ（lyricmora）の時刻を使う"""
+    if wav not in _KEY_CACHE or not (meta.get("key_result") or {}).get("accidentals"):
+        return
+    try:
+        import key_analysis
+
+        class Onset(float):
+            vowel = False
+        ons = []
+        for l in mora_lines or []:
+            for k, m in enumerate(l["morae"]):
+                o = Onset(m["t"])
+                o.vowel = k > 0 and str(m.get("kana")) in tuple("アイウエオあいうえお")
+                ons.append(o)
+        M = _KEY_CACHE[wav][0]
+        M["ons"] = sorted(ons)
+        t = time.time()
+        key_analysis.add_ranges(meta["key_result"], M)
+        log(f"外れ音の範囲と図のデータ（{time.time() - t:.0f}秒）")
+    except Exception as e:
+        log("外れ音の図のデータを作れませんでした:", str(e)[:300])
 
 
 def add_timing(wav, meta):
     """歌詞の言葉ごとの時間を調べて meta に入れる（失敗しても曲はそのまま渡す）"""
     try:
-        import align
+        import lyricmora
         t = time.time()
-        res = align.align(wav, meta["lyrics"], meta.get("abc"))
+        res, mora_lines = lyricmora.align_with_morae(wav, meta["lyrics"], meta.get("abc"),
+                                                     vocals16=_KEY_CACHE[wav][0].get("vocals16") if wav in _KEY_CACHE else None)
         meta["lyric_timing"] = res["lines"]
+        try:   # 一時的な外れ音の場所を、歌詞の行と 1 音ずつの読みで付ける（例: 0:50の「〜というの」の「うの」）
+            import keyjudge
+            if wav in _KEY_CACHE and mora_lines:
+                M, kj = _KEY_CACHE[wav]
+                lyricmora.set_line_heads(mora_lines, M["LD"])
+                keyjudge.locate_lyrics(kj, mora_lines)
+                meta["key_result"] = keyjudge.to_json(kj)
+                meta["key_label"] = kj["label"]   # 歌詞のない所の外れ音を除いたあとの表記
+        except Exception as e:
+            log("外れ音の場所を歌詞で付けるのに失敗:", str(e)[:300])
+        add_views(wav, meta, mora_lines)
         meta["lyric_match_rate"] = res["match_rate"]
         meta["lyric_timing_method"] = res.get("method", "score")
         if res.get("debug"):
@@ -1682,10 +1814,149 @@ def correct_entry_pitch(wav, results, abc=None):
 
 
 # ---------------- 新しく作る ----------------
+TOKENS_PER_SEC = 25   # YuE2 の音の記号の数（1 秒あたり）
+
+
+def bgm_length(abc, got):
+    """BGM の長さがおかしければ、その理由"""
+    import bgm_score
+    want = bgm_score.info(abc)[2]
+    if got > max(want * 1.5, want + 40):   # 曲が終わらず延び続けた（2026-12-27: 楽譜 152 秒で音が 360 秒になった）
+        return f"曲が終わらず延び続けた（楽譜 {want:.0f}秒・音 {got:.0f}秒）"
+    return f"曲が短すぎた（{got:.0f}秒）" if got < 20 else None
+
+
+def edit_bgm(job):
+    """できた BGM を直す（2026-12-28 ユーザー「出来上がった曲をもとにAIに修正依頼する画面がない」）。ops は app/claude_bridge.py の bgm_chat が決める。
+    from = その秒より前の音の記号を残し、続きだけを書かせる（楽譜は同じ）／ style・tempo・replay = 同じ楽譜で曲全体を演奏し直す／
+    new_melody・key = 楽譜から YuE2 に書かせ直す。書き終えた楽譜の音符は書き換えない（tempo は楽譜の速さの行だけを変える）"""
+    import bgm_score
+    song, ops, summary = job["song"], job["ops"], job.get("summary", "")
+    by = {o["type"]: o for o in ops}
+    log("修正の内容:", json.dumps(ops, ensure_ascii=False), "/", summary)
+    abc0, style, key, scale, bpm = song["abc"], song["style"], song["key"], song.get("scale", "major"), int(song["bpm"])
+    cfg = CFG if song.get("cfg_scale") is None else max(0.0, min(20.0, float(song["cfg_scale"])))
+    if "style" in by:
+        style = by["style"]["style"]
+    if "key" in by:
+        key, scale = by["key"]["key"], by["key"].get("scale") or scale
+    if "tempo" in by:
+        bpm = int(by["tempo"]["bpm"])
+    rescore, keep = "new_melody" in by or "key" in by, None
+    if "from" in by:
+        keep = song["tokens"][:round(float(by["from"]["sec"]) * TOKENS_PER_SEC)]
+    elif not rescore and "tempo" in by:
+        abc0 = abc_edit.set_tempo(abc0, bpm)
+    fails, done = [], None
+    for k in range(1, int(job.get("max_tries", 3)) + 1):
+        if remaining() <= EST:
+            break
+        # 曲調・速さだけの修正は、1 回目は元の乱数を使い、頼んでいない所の違いを小さくする
+        same = k == 1 and not rescore and keep is None and "replay" not in by and song.get("seed") is not None
+        n_, seed, t0, why = next_att(), int(song["seed"]) if same else random.randrange(2 ** 31 - 1), time.time(), None
+        if n_ > 1:
+            progress(composing(n_), None, "start")
+        try:
+            abc = abc0
+            if rescore:
+                p = load_pipe()
+                abc, wrote, ok = bgm_score.score(p, p._request(style, bgm_score.LYRICS, cot="full", seed=seed, cfg_scale=cfg), header(key, scale, bpm), seed)
+                log(f"BGM の楽譜: {wrote} 通り中 {ok} 通りが歌なし（{time.time() - t0:.0f}秒）")
+                gc.collect(); torch.cuda.empty_cache()
+            if abc is None:
+                why = "歌のない楽譜を書けなかった"
+            else:
+                lyrics = bgm_score.section_lyrics(abc)
+                synth = (song.get("synth") or {"style": song["style"], "seed": song["seed"]}) if keep else {"style": style, "seed": seed}
+                audio, abc, times = render(style, lyrics, seed, abc=abc, cfg=cfg, keep_tokens=keep, synth=synth if keep else None)
+                tokens = times.pop("_sem_tokens"); times.pop("_tok_rate", None)
+                why = bgm_length(abc, len(audio) / SR)
+                if not why and keep and len(tokens) < len(keep) + 5 * TOKENS_PER_SEC:
+                    why = "作り直した所がすぐに終わった"
+        except Exception as e:  # noqa: BLE001
+            why = str(e)[:200]
+            gc.collect(); torch.cuda.empty_cache()
+        if why:
+            fails.append(f"{k}回目: {why}")
+            log(f"修正（{k}回目）不合格: {why}")
+            progress(f"{cur_att()}回目：失敗。{why}", None)
+            continue
+        done = f"edit_try{k}"
+        meta = {"bgm": True, "style": style, "lyrics": lyrics, "abc": abc, "seed": seed, "key": key, "scale": scale, "bpm": bpm, "cfg_scale": cfg,
+                "description": song.get("description", ""), "times": times, "ok": True, "sec": round(time.time() - t0), "tokens": tokens, "synth": synth,
+                "yue2_input": yue2_input(style, lyrics, seed, abc=abc, cfg=cfg)}
+        if keep:
+            meta["keep_sec"] = len(keep) / TOKENS_PER_SEC
+        save(done, audio, meta)
+        log(f"修正（{k}回目）合格: BGM / {meta['length']}秒 / {meta['sec']}秒 {times}")
+        break
+    json.dump({"ok": bool(done), "name": done, "ops": ops, "summary": summary, **({} if done else {"reason": "BGM を作り直せませんでした:\n" + "\n".join("・" + f for f in fails)})},
+              open(f"{OUT}/edit_result.json", "w"), ensure_ascii=False, indent=1)
+
+
+def generate_bgm(job):
+    """歌のない曲（BGM）を作る。キーと BPM は楽譜の冒頭で決め、歌のパートが空の楽譜だけを音にする（bgm_score.py）。
+    歌声・キー・BPM の音での判定はしない（今の判定は歌声用で、2026-12-27 に歌のない BGM 3 曲で「声 33〜56%」と誤って出た）"""
+    import bgm_score
+    n, tries_max = int(job.get("n_songs", 1)), int(job.get("max_tries", 3))
+    base, total = int(job.get("case_index", 1)) - 1, int(job.get("case_total", n))
+    key, scale, bpm, style, lyrics = job["key"], job.get("scale", "major"), int(job["bpm"]), job["style"], None
+    cfg = CFG if job.get("cfg_scale") is None else max(0.0, min(20.0, float(job["cfg_scale"])))
+    log("曲調の指示:", style)
+    results, fails = [], []
+    global CUR_CASE
+    for i in range(n):
+        no = base + i + 1
+        CUR_CASE = case = no if total > 1 else None
+        for k in range(1, tries_max + 1):
+            if remaining() <= EST:
+                break
+            n_, seed, t0 = next_att(), random.randrange(2 ** 31 - 1), time.time()
+            if total > 1 or n_ > 1:
+                progress(composing(n_), case, "start")
+            name, why = f"song{no}_try{k}", None
+            try:
+                p, head = load_pipe(), header(key, scale, bpm)
+                abc, wrote, usable = bgm_score.score(p, p._request(style, bgm_score.LYRICS, cot="full", seed=seed, cfg_scale=cfg), head, seed)
+                log(f"BGM の楽譜: {wrote} 通り中 {usable} 通りが歌なし（{time.time() - t0:.0f}秒）")
+                gc.collect(); torch.cuda.empty_cache()
+                if abc is None:
+                    why = "歌のない楽譜を書けなかった"
+                else:
+                    lyrics = bgm_score.section_lyrics(abc)   # 音にするときは、楽譜の区切りと同じ見出し
+                    audio, abc, times = render(style, lyrics, seed, abc=abc, cfg=cfg)
+                    tokens = times.pop("_sem_tokens"); times.pop("_tok_rate", None)
+                    why = bgm_length(abc, len(audio) / SR)
+            except Exception as e:  # noqa: BLE001
+                why = str(e)[:200]
+                gc.collect(); torch.cuda.empty_cache()
+            if why:
+                fails.append(f"{name}: {why}")
+                log(f"曲{no}（{k}回目）不合格: {why}")
+                progress(f"{cur_att()}回目：失敗。{why}", case)
+                continue
+            meta = {"bgm": True, "title": job.get("title") or "BGM", "style": style, "lyrics": lyrics, "abc": abc, "seed": seed, "key": key, "scale": scale, "bpm": bpm,
+                    "cfg_scale": cfg, "description": job.get("description", ""), "times": times, "ok": True, "sec": round(time.time() - t0),
+                    "tokens": tokens, "synth": {"style": style, "seed": seed},   # 音の記号。「ここから先だけ作り直す」修正で、手前をそのまま使う
+                    "yue2_input": yue2_input(style, lyrics, seed, abc=abc, cfg=cfg)}
+            save(name, audio, meta)
+            results.append({"name": name, "ok": True, "sec": meta["sec"], "length": meta["length"]})
+            log(f"曲{no}（{k}回目）合格: BGM / {meta['length']}秒 / {meta['sec']}秒 {times}")
+            if total > 1:
+                progress(f"{cur_att()}回目：完成", case)
+            break
+    json.dump(results, open(f"{OUT}/results.json", "w"), ensure_ascii=False, indent=1)
+    json.dump({"range_failures": 0, "judge_fails": fails}, open(f"{OUT}/generate_result.json", "w"), ensure_ascii=False)
+
+
 def generate(job):
+    if job.get("bgm"):
+        return generate_bgm(job)
     key, scale, bpm = job.get("key"), job.get("scale", "major"), job.get("bpm")
     n = int(job.get("n_songs", 1))
     tries_max = int(job.get("max_tries", 3))
+    keys_plan = job.get("section_keys") if key and bpm else None   # 区切りごとのキー
+    speed_plan = job.get("speed_plan") if key and bpm else None    # 早口・ゆったりにする区切り（speed_frame.py）
     base = int(job.get("case_index", 1)) - 1          # 同時に作るときの、この GPU が受け持つ案の番号（0 始まり）
     total = int(job.get("case_total", n))             # 全部の案数（画面で「N案目」を付けるか決める）
     # 曲調の指示と歌詞が両方とも渡されていれば、言語 AI（Qwen）は読み込まない
@@ -1727,7 +1998,8 @@ def generate(job):
         try:
             audio, abc, times = render(style, lyrics_list[i], seed, cfg=cfg, head=header(key or "C", scale, bpm or 120) if key and bpm else None,
                                        chords=job.get("chord_plan") if key and bpm and job.get("chord_forcing") else None,
-                                       melody_shift=int(job.get("melody_shift") or 0), range_target=job.get("range_target"))
+                                       melody_shift=int(job.get("melody_shift") or 0), range_target=job.get("range_target"),
+                                       section_keys={"key": key, "scale": scale, "plan": keys_plan or {}, "speed": speed_plan} if keys_plan or speed_plan else None)
             times.pop("_sem_tokens", None); times.pop("_tok_rate", None)   # 音の記号は保存しない（修正の作り直しでだけ使う）
         except Exception as e:
             log(f"曲{no}（{tries[i]}回目）: 失敗 {str(e)[:300]}")
@@ -1744,11 +2016,16 @@ def generate(job):
                 "chord_plan": job.get("chord_plan"), "melody_shift": int(job.get("melody_shift") or 0), "range_target": job.get("range_target"),
                 "description": job.get("description", ""), "times": times,
                 "yue2_input": yue2_input(style, lyrics_list[i], seed, head=header(key or "C", scale, bpm or 120) if key and bpm else None, cfg=cfg)}
+        if keys_plan:
+            meta["section_keys"] = meta["yue2_input"]["section_keys"] = keys_plan
+        if speed_plan:
+            meta["speed_plan"] = meta["yue2_input"]["speed_plan"] = speed_plan
         wav = save(name, audio, meta)
-        ok, res = judge(wav, key, scale, bpm)
+        ok, res = judge(wav, key, scale, bpm, keys_plan, abc, lyrics_list[i])
+        meta.update(res)   # 先に入れる（add_timing が、歌詞の場所と図のデータを付けた key_result に置き換えるため）
         if ok:
             add_timing(wav, meta)
-        meta.update(res, ok=ok, sec=round(time.time() - t0))
+        meta.update(ok=ok, sec=round(time.time() - t0))
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         results.append({"name": name, **{k: meta[k] for k in ("ok", "key_judged", "bpm_judged", "vocal", "sec", "length")}})
         log(f"曲{no}（{tries[i]}回目）{'合格' if ok else '不合格'}: {res['key_judged']} / BPM {res['bpm_judged']} / 声 {res['vocal'] * 100:.0f}% / {meta['sec']}秒 {times}")
@@ -1818,6 +2095,8 @@ def apply_ops(song, ops):
             if k:
                 cur = abc_edit._key_of(abc)
                 semis = (abc_edit.tonic(k) - abc_edit.tonic(cur) + 6) % 12 - 6
+                if song.get("section_keys"):   # 区切りごとのキーも、曲と一緒に同じだけ動かす
+                    song["section_keys"] = skeys.transpose_plan(song["section_keys"], semis)
                 abc = abc_edit.transpose(abc, semis, abc_edit.key_name(abc_edit.tonic(k), abc_edit.is_minor(cur)))
                 key = k
                 whole = True
@@ -1882,6 +2161,8 @@ def _changed_lyric_sections(old, new, abc):
 
 
 def edit(job):
+    if job.get("bgm"):
+        return edit_bgm(job)
     REWRITE_LOG.clear()
     song = job["song"]
     req = job["request"]
@@ -1906,6 +2187,7 @@ def edit(job):
         reason = str(e) + ("。区切りを書き直す形なら、入りの位置を指定できます" if "入り" in str(e) or "休み" in str(e) else "")
         json.dump({"ok": False, "ops": ops, "summary": summary, "reason": reason}, open(f"{OUT}/edit_result.json", "w"), ensure_ascii=False, indent=1)
         return
+    keys_plan = song.get("section_keys")   # 区切りごとのキー（key の操作があれば、apply_ops が動かしたあとのもの）
     seed = int(song.get("seed") or random.randrange(2 ** 31))   # 同じ seed にして、変えていない部分の違いを小さくする
     result = {"ops": ops, "summary": summary}
     # 歌詞のない区切り（イントロなど）に歌い始めを指定されていたら、そのあとで最初に歌詞のある区切りへ移す
@@ -1976,6 +2258,7 @@ def edit(job):
             audio, abc2, times = render(style, lyrics, seed, abc=None if new_melody else abc,
                                         head=header(key, scale, bpm) if new_melody else None, cfg=cfg,
                                         range_target=rng if new_melody else None, keep_tokens=keep_next,
+                                        section_keys={"key": key, "scale": scale, "plan": keys_plan} if keys_plan and new_melody else None,
                                         stepwise={"targets": targets, "bpm": bpm} if targets else None)
             last_tokens, tok_rate = times.pop("_sem_tokens", None), times.pop("_tok_rate", None)
             keep_next = None
@@ -1995,6 +2278,12 @@ def edit(job):
                                   + (f"・{last.get('拍') or '-'}（指定 {'表拍' if want_.get('beat') == 'on' else '裏拍'}）" if want_.get("beat") else "")))
             log(result["reason"])   # 最後の理由は、失敗の画面に出る
             break
+        except skeys.KeyScoreMismatch as e:
+            log(f"修正 {attempt}回目: {e}")
+            progress(f"{cur_att()}回目：失敗（{e}）")
+            seed = random.randrange(2 ** 31)
+            result.update(ok=False, reason=str(e))
+            continue
         except RangeMismatch as e:
             log(f"修正 {attempt}回目: {e}")
             pass   # 音域で落ちた回は、その場で「N回目：…ため失敗」を書いてある
@@ -2011,12 +2300,19 @@ def edit(job):
                 "yue2_input": yue2_input(style, lyrics, seed, abc=None if new_melody else abc, head=header(key, scale, bpm) if new_melody else None, cfg=cfg),
                 "splice_sections": [[s[3], s[4]] for s in abc_edit.sections(abc2) if changed is not None and s[0] in changed]
                 if changed is not None else None}
+        if keys_plan:
+            meta["section_keys"] = keys_plan
+            if new_melody:
+                meta["yue2_input"]["section_keys"] = keys_plan
         wav = save(name, audio, meta)
-        ok, res = judge(wav, key, scale, bpm)
+        ok, res = judge(wav, key, scale, bpm, keys_plan, abc2, lyrics)
         if not ok:
             result["reason"] = f"{attempt} 回目の曲が判定に落ちました: " + "／".join(res.get("judge_fail") or [])
+        meta.update(res)
         if ok and changed is None:   # 一部分だけの修正は、差し替えたあとの曲で Mac 側から合わせ直す
             add_timing(wav, meta)
+        elif ok:
+            add_views(wav, meta)
         if ok and targets:
             # 歌い始めを、出来上がった音で確かめる（差し替える修正でも、作り直した曲全体で確かめる）
             tm = dict(meta) if changed is not None else meta
@@ -2079,7 +2375,7 @@ def edit(job):
                 result["reason"] = (f"歌い始めを {attempt} 回作り直しましたが、指定どおりになりませんでした（{bad.get('区切り', '')}の「{bad.get('言葉', '')}」: "
                                     + "・".join(x for x in (f"高さ {bad.get('高さ')}（指定 {bad.get('指定の高さ')}）" if bad.get("指定の高さ") else "",
                                                             f"{bad.get('拍')}（指定 {bad.get('指定の拍')}）" if bad.get("指定の拍") else "") if x) + "）")
-        meta.update(res, ok=ok)
+        meta.update(ok=ok)
         json.dump(meta, open(f"{OUT}/{name}.json", "w"), ensure_ascii=False, indent=1)
         log(f"修正 {attempt}回目 {'合格' if ok else '不合格'}: {res} {times}")
         if not ok:

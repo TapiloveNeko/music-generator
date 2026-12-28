@@ -4,7 +4,7 @@
   （公式: https://support.claude.com/en/articles/15036540 ・ https://code.claude.com/docs/en/costs）
 - 道具（ファイル操作など）は使わせず、文章を書いて決まった形（JSON）で返すことだけをさせる
 - Claude Code が見つからない・ログインしていない・使用量の上限に達した、などのときは ClaudeError を出す
-  （そのときは、GPU 側の Qwen が代わりに歌詞などを書く）
+  （新しく作るときは、そこで止めて知らせる。2026-12-25: 別の AI が書いた、確かめていない指示で曲を作らない）
 """
 import glob
 import json
@@ -12,8 +12,14 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import tempfile
+
+import orders  # 頼んだことが曲調の指示に全部入っているかを調べる
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worker"))
+import speed_frame  # noqa: E402  早口・ゆったりのときの、歌詞 1 行の音の数
 
 MODEL = "claude-opus-5-5"
 
@@ -144,7 +150,8 @@ SONG_SYSTEM = """あなたは日本語ロックの作詞家兼プロデューサ
 - 英語のカンマ区切りの語句で 20〜45 語。ジャンル、楽器と弾き方、ドラムとノリ、声の性別・音域・声質、歌い方、雰囲気を書く
 - ユーザーの説明にあることは全部入れる。書かれていない楽器や音（歪みなど）を足さない
 - 「早口」は rap ではなく fast-paced singing with dense lyrics。歌詞が日本語に英語を混ぜるので Japanese lyrics mixed with English phrases も入れる
-- キー・スケール・BPM・テンポの数字は書かない（別の方法で固定する）
+- 省いてよいのは、キー・スケール・BPM・テンポの数字だけ（別の方法で固定する）。曲の長さなど、ほかの指定は必ず書く
+- 頼まれていない曲の長さは書かない
 
 歌詞（lyrics）:
 - 見出しはこの順番で英語のまま: [Intro] [Verse 1] [Pre-Chorus] [Chorus] [Verse 2] [Pre-Chorus] [Chorus] [Bridge] [Chorus] [Outro]
@@ -160,8 +167,9 @@ SONG_SCHEMA = {
     "properties": {
         "style": {"type": "string"},
         "lyrics": {"type": "array", "items": {"type": "string"}},
+        "orders": orders.SCHEMA,
     },
-    "required": ["style", "lyrics"],
+    "required": ["style", "lyrics", "orders"],
     "additionalProperties": False,
 }
 
@@ -178,23 +186,56 @@ REFERENCE_RULES = """
 - 参考曲の歌詞やメロディは使わない（分析にも含まれていない）"""
 
 
-def write_song(description, n_songs, want_lyrics=True, reference=None):
-    """(曲調の指示, [歌詞 × n_songs], 書いた AI の名前, AI に渡した文) を返す。want_lyrics=False なら歌詞は空のリスト。
-    reference: 参考曲の分析の文章（worker/ref_analyze.summarize）"""
+ORDER_RETRY = 2   # 指示が抜けていたとき、曲調の指示を何回まで書き直させるか（曲を作る前なので、GPU の料金はかからない）
+
+
+def write_song(description, n_songs, want_lyrics=True, reference=None, sections=None, speed=None, bpm=None):
+    """(曲調の指示, [歌詞 × n_songs], 書いた AI の名前, AI に渡した文, 指示と英語の対応) を返す。want_lyrics=False なら歌詞は空のリスト。
+    頼んだことが曲調の指示に全部入っているかを orders.py が調べ、抜けていれば書き直させる。直らなければ orders.OrderError（曲は作らない）
+    reference: 参考曲の分析の文章（worker/ref_analyze.summarize）
+    speed: 早口・ゆったりにする区切り（orders.speed_plan）。歌詞の 1 行の音の数を決めて書かせ、外れていれば書き直させる"""
     prompt = f"ユーザーの曲の説明: {description or '（なし）'}\n\n"
     if reference:
         prompt += reference + "\n\n"
+    want = orders.read(description)
     if want_lyrics:
         prompt += f"曲調の指示を1つと、歌詞を {n_songs} 曲分（lyrics の配列に {n_songs} 個）書いてください。"
+        tags = [t for n, t in (("verse", "[Verse 1]"), ("pre-chorus", "[Pre-Chorus]"), ("chorus", "[Chorus]"), ("bridge", "[Bridge]")) if n in (sections or {})]
+        if speed:
+            prompt += speed_frame.ask_text(speed, bpm)
+        if tags:   # 区切りごとにキーを変えるときは、その区切りが歌詞にないと指定が効かない
+            prompt += "\n歌詞には、次の見出しを必ず入れる（参考曲の構成になくても入れる）: " + " ".join(tags)
     else:
         prompt += "曲調の指示を1つ書いてください。歌詞はユーザーが書くので、lyrics は空の配列にしてください。"
+    prompt += orders.ask_text(want)
     system = SONG_SYSTEM + (REFERENCE_RULES if reference else "")
     out, writer = ask_json(system, prompt, SONG_SCHEMA, timeout=600)
     lyrics = [str(l).strip() + "\n" for l in out.get("lyrics", []) if str(l).strip()]
     if want_lyrics and len(lyrics) < n_songs:
         raise ClaudeError(f"歌詞が {len(lyrics)} 曲分しか返ってきませんでした")
-    # 最後の要素: AI に渡した文（決まりごとと、ご指示）。画面に出して、指示がどう伝わったかを確かめられるようにする
-    return str(out.get("style", "")).strip(), (lyrics[:n_songs] if want_lyrics else []), writer, {"system": system, "prompt": prompt}
+    for _ in range(ORDER_RETRY if speed and want_lyrics else 0):   # 歌詞の量が目安から外れていれば、歌詞だけを書き直させる
+        bad = [f"{i} 曲目: {b}" if n_songs > 1 else b for i, l in enumerate(lyrics[:n_songs], 1) for b in speed_frame.lyric_problems(l, speed, bpm)]
+        if not bad:
+            break
+        ask = (prompt + "\n\n前に書いた歌詞:\n" + "\n\n----\n\n".join(lyrics[:n_songs]) + "\n\nこの歌詞は、次の区切りの音の数が合っていません。合っていない区切りだけを直して、"
+               f"{n_songs} 曲分の歌詞を全部書いてください（style と orders は前と同じように書く）:\n" + "\n".join("- " + b for b in bad))
+        o2, writer = ask_json(system, ask, SONG_SCHEMA, timeout=600)
+        l2 = [str(l).strip() + "\n" for l in o2.get("lyrics", []) if str(l).strip()]
+        if len(l2) >= n_songs:
+            lyrics = l2
+    style, ans, fixes = str(out.get("style", "")).strip(), out.get("orders"), []
+    bad = orders.problems(want, style, ans)
+    while bad and len(fixes) < ORDER_RETRY:   # 抜けていた所を示して、曲調の指示だけを書き直させる（歌詞はそのまま）
+        fixes.append({"style": style, "problems": bad})
+        ask = (prompt + "\n\n前に書いた曲調の指示:\n" + style + "\n\nこの指示には、次の誤りがあります。全部直して、曲調の指示と orders を書き直してください。"
+               "ほかの所は変えないでください。歌詞は書き直さないので、lyrics は空の配列にしてください:\n" + "\n".join("- " + b for b in bad))
+        out, writer = ask_json(system, ask, SONG_SCHEMA, timeout=600)
+        style, ans = str(out.get("style", "")).strip(), out.get("orders")
+        bad = orders.problems(want, style, ans)
+    if bad:
+        raise orders.OrderError("ご指示の一部が YuE2 への指示文に入らなかったので、曲を作るのをやめました（Modal の料金はかかっていません）:\n" + "\n".join("・" + b for b in bad))
+    # AI に渡した文（決まりごとと、ご指示）。画面に出して、指示がどう伝わったかを確かめられるようにする
+    return style, (lyrics[:n_songs] if want_lyrics else []), writer, {"system": system, "prompt": prompt, "fixes": fixes}, orders.table(want, ans)
 
 
 # ---------------- 修正のチャット ----------------
@@ -250,6 +291,8 @@ CHAT_SYSTEM = """あなたは、曲生成アプリの中で、ユーザーと会
 ■ 早口かどうかは、区切りの一覧の「歌の速さ（1 秒あたりの音の数）」で分かる。区切りを書き直すときは、アプリが目標の速さに合う
   メロディーだけを使う（rewrite の speed で、速く・遅く・別の区切りや参考曲に合わせることができる。指定がなければ今の速さ ±25%）。
   「早口じゃない」と言われたら、どの区切りの速さがいくつかを数字で伝える。
+  曲の情報に「できた歌声の速さ」があれば、速さの話はそちらで答える（実際の歌声を、休みを除いて測った数。画面の「歌の速さ」と同じ）。
+  3 未満がゆっくり、3 以上 6 未満が普通、6 以上が早口（ユーザーが決めた境目）。楽譜の速さは休みも含むので、同じ所でも小さく出る。2 つを混ぜて比べない。
 ■ 区切りや音の一覧は「楽譜」の情報で、実際の歌声を聞いたものではない。作曲 AI は歌うときに、
   楽譜と少し違う高さ・タイミングで歌ったりすることがある。ユーザーの聞こえ方が楽譜と違うと言われたら、
   「楽譜では〇〇」と伝えたうえで、ユーザーの聞こえ方を否定しない（実際の歌い方は、楽譜からは確かめられない）。
@@ -273,7 +316,9 @@ CHAT_SYSTEM = """あなたは、曲生成アプリの中で、ユーザーと会
 - {"type": "key", "key": "Ab major のような書き方"}  曲全体のキーを変える（全部の音が同じだけ動く）。
   キーはユーザーが指定した絶対条件なので、「キーを〇〇にして」「キーを下げて」のようにキーの変更をはっきり頼まれたときだけ使う。
 - 高さの依頼の読み分け:
-  - 区切りを言われた（「Aメロだけ低く」など）→ その区切りの rewrite（キーは区切りごとには変えられないため）
+  - 区切りを言われた（「Aメロだけ低く」など）→ その区切りの rewrite（できた曲のキーを、区切りごとに変えることはできないため）
+  - 「サビだけ G#マイナーにして」「B メロから転調して」のように、できた曲の一部のキーを変えたいと言われたら、修正ではできないと答え、
+    新しく作るときの「1. どんな曲を作るか」に「AメロはFマイナー、BメロとサビはG#マイナー、BPM125」のように書けば、区切りごとにキーを変えた曲を作れると伝える（ops は出さない）
   - メロディーを全部（または歌のある区切りのほとんど）変えるときは、区切りごとの rewrite を並べず、new_melody を使う。
     一部の区切りだけ高さを変えたいなら range を一緒に使う（例: 全部作り直して A メロは低め → new_melody と range part verse semitones -2）
   - 「1オクターブ上げて」などオクターブを言われた → melody（steps 7 / -7）
@@ -488,8 +533,20 @@ def capabilities_text():
             "\n- 「できない」ものを頼まれたら、できないとはっきり言い、一覧の理由を伝える。できるふりをして別の操作に置き換えない。\n")
 
 
+def section_keys_note(meta):
+    """区切りごとにキーを変えた曲のとき、修正の会話の Claude に渡す説明"""
+    sk = meta.get("section_keys")
+    if not sk:
+        return ""
+    import key_plan
+    return ("（この曲は区切りごとにキーが違う: " + "、".join(f"{key_plan.NAME_JA.get(n, n)} {k}" for n, k in sk.items())
+            + "。この曲では rewrite（一部の区切りの書き直し）は使えない。頼まれたらできないと答え、new_melody（全部作り直す。キーの分け方は保つ）を案内する。"
+              "key は曲全体を同じだけ動かし、区切りごとのキーの差は保たれる）")
+
+
 def chat(meta, sections, history, message, dev=None):
     """meta: 曲の情報 / sections: 楽譜の区切り / history: [{"role": "user"|"assistant", "text": ...}]"""
+    import sing_speed
     try:
         import abc_edit
         firsts = abc_edit.first_notes(meta["abc"])
@@ -513,10 +570,11 @@ def chat(meta, sections, history, message, dev=None):
 
 今の曲:
 - タイトル: {meta.get('title') or '（なし）'}
-- キー: {meta.get('key')} {meta.get('scale', 'major')} / BPM: {meta.get('bpm')}
+- キー: {meta.get('key')} {meta.get('scale', 'major')} / BPM: {meta.get('bpm')}{section_keys_note(meta)}
 - 曲調の指示: {meta.get('style')}
 - 区切り（番号: 名前・何回目・時間・音域）:
 {sec}
+- できた歌声の速さ（1 秒あたりに歌う音の数。休みは除く）: {sing_speed.text(meta.get("lyric_timing")) or "（測れていない）"}
 - 参考曲の歌の高さ（区切りごとの中心）: {ref_range(meta)}{chr(10) + "- 参考曲の分析（相談の欄で選んだ参考曲。ユーザーが「参考曲のように」と言ったら、これを見て直し方を決める）:" + chr(10) + meta["reference_summary"] if meta.get("reference_summary") else ""}
 - 曲の歌い始め（歌詞のある最初の区切りの最初の音）: {song_first(meta)}（「歌い出し」「最初の入り」と言われたら、この区切りの rewrite の pin と beat で指定する）
 - 区切りごとの音の一覧（番号:高さ「その音で歌い始める言葉」。言葉がないのは、前の言葉を伸ばしている音）:
@@ -534,7 +592,162 @@ def chat(meta, sections, history, message, dev=None):
     return out
 
 
+# ---------------- BGM（歌のない曲）の曲調の指示 ----------------
+BGM_SYSTEM = """あなたは BGM の作曲家です。作曲 AI（YuE2）に渡す「曲調の指示」を書きます。歌のない曲です。
+
+曲調の指示（style）:
+- 英語のカンマ区切りの語句で 20〜60 語。Instrumental で始め、何のための曲か、楽器と弾き方、主旋律を弾く楽器、雰囲気、盛り上がり方を書く
+- ユーザーの説明にあることは全部入れる。「〜なし」「〜は控えめ」は、no drums や harp only very sparse in the background のように書く
+- 楽器が 1 つでも書かれていれば、それ以外の楽器は足さない。楽器が何も書かれていないときだけ、雰囲気に合う楽器を選ぶ。声・歌・コーラスは書かない
+- 省いてよいのは、キー・スケール・BPM・テンポの数字だけ（楽譜で固定する）。頼まれていない曲の長さは書かない
+
+key・scale・bpm: 曲に合うものを選ぶ（指定があるときは、それをそのまま書く）"""
+
+NO_VOICE = ("no vocals", "no singing", "no choir", "no spoken words")   # BGM の指示文に必ず入れる（YuE2 公式の歌なし曲の手順と同じ。2026-12-27）
+BGM_KEYS = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"]
+BGM_SCHEMA = {"type": "object", "properties": {
+    "style": {"type": "string"}, "key": {"type": "string", "enum": BGM_KEYS}, "scale": {"type": "string", "enum": ["major", "minor"]},
+    "bpm": {"type": "integer"}, "orders": orders.SCHEMA}, "required": ["style", "key", "scale", "bpm", "orders"], "additionalProperties": False}
+
+
+def write_bgm(description, fixed_text=""):
+    """({"style", "key", "scale", "bpm"}, 書いた AI の名前, AI に渡した文, 指示と英語の対応)。
+    頼んだことが曲調の指示に入っているかを確かめ、抜けていれば書き直させるのは、歌と同じ（orders.py）"""
+    want = orders.read(description)
+    want["fixed"] = [(ja, en) for ja, en in want["fixed"] if not re.search(r"singing|vocals", en)]   # 歌い方・声の決まった英語は、BGM には入れない
+    prompt = f"ユーザーの BGM の説明: {description or '（なし）'}\n{fixed_text}\n曲調の指示を1つ書いてください。" + orders.ask_text(want)
+
+    def check(o):
+        s = str(o.get("style", "")).strip()
+        bad = orders.problems(want, s, o.get("orders"))
+        if not orders.has(s, "instrumental"):
+            bad.append("instrumental が入っていません")
+        return s, bad
+    out, writer = ask_json(BGM_SYSTEM, prompt, BGM_SCHEMA, timeout=600)
+    style, bad = check(out)
+    fixes = []
+    while bad and len(fixes) < ORDER_RETRY:
+        fixes.append({"style": style, "problems": bad})
+        out, writer = ask_json(BGM_SYSTEM, prompt + "\n\n前に書いた曲調の指示:\n" + style + "\n\nこの指示には、次の誤りがあります。全部直して書き直してください。ほかの所は変えないでください:\n"
+                               + "\n".join("- " + b for b in bad), BGM_SCHEMA, timeout=600)
+        style, bad = check(out)
+    if bad:
+        raise orders.OrderError("ご指示の一部が YuE2 への指示文に入らなかったので、曲を作るのをやめました（Modal の料金はかかっていません）:\n" + "\n".join("・" + b for b in bad))
+    style = ", ".join([style.strip().rstrip(".,")] + [w for w in NO_VOICE if not orders.has(style, w)])
+    return ({"style": style, "key": out["key"], "scale": out["scale"], "bpm": max(60, min(200, int(out["bpm"])))}, writer,
+            {"system": BGM_SYSTEM, "prompt": prompt, "fixes": fixes}, orders.table(want, out.get("orders")))
+
+
 # ---------------- 曲のタイトル ----------------
+# ---------------- できた BGM を相談して直す ----------------
+BGM_CHAT_SYSTEM = """あなたは、曲生成アプリの中で、ユーザーと会話しながら BGM（歌のない曲）の修正内容を決める係です。
+作曲 AI（YuE2）は日本語の頼みごとを理解できないので、あなたがユーザーの希望を「修正の操作（ops）」に直します。
+
+話し方: 日本語の敬語（です・ます）。手短に。例え話をしない。できないことはできないと言う。
+
+できる操作（ops の要素）:
+- {"type": "from", "sec": 秒}  曲の途中から最後までだけを作り直す。sec より前は元の曲の音のまま残る。主旋律とコードの楽譜は同じものを渡し、演奏（楽器・弾き方・盛り上がり）が変わる。
+  「1:03以降のハープを控えめに」のように、時間より後ろだけを直したいときに使う。何をどう変えるかは、一緒に style を入れて伝える。style がなければ同じ指示で別の演奏になる。
+  key・tempo・new_melody・replay とは一緒に使えない。sec は 5 以上、曲の終わりの 10 秒前まで。
+- {"type": "style", "style": "新しい英語の曲調の指示の全文"}  楽器・弾き方・雰囲気・盛り上がり方を変える。今の指示から、頼まれたところだけを変え、ほかの語句は残す。
+  from がなければ、同じ楽譜（主旋律とコード）で曲全体を演奏し直す。
+  Instrumental で始める英語のカンマ区切り。「〜なし」は no drums、「〜は控えめ」は harp only very sparse in the background のように書く。頼まれていない楽器を足さない。歌・声は書かない。キー・BPM の数字は書かない
+- {"type": "tempo", "bpm": 60〜200}  速さを変える（主旋律とコードはそのまま、曲全体を演奏し直す）
+- {"type": "key", "key": "D", "scale": "major|minor"}  キーを変える。楽譜から書き直すので、メロディも変わる
+- {"type": "new_melody"}  メロディとコードを新しく作り直す（曲全体）
+- {"type": "replay"}  指示も楽譜も同じまま、別の演奏にする（曲全体）。ほかの操作がないときだけ使う
+- {"type": "title", "title": "新しいタイトル"}  タイトルを変える。頼まれたとき、提案に同意されたときだけ
+
+できないこと（頼まれたらはっきり言い、代わりにできることを伝える）:
+- 途中の一部だけ（0:30〜0:50 だけなど）の作り直し。できるのは「ある所から最後まで」か「曲全体」
+- ほかの楽器の演奏をまったく変えずに、1 つの楽器だけを変える・消す・音量を変えること。演奏し直すので、ほかの楽器の弾き方も変わる
+- 曲の長さの指定、ループ用の加工、歌を入れること
+- 楽器の指示は YuE2 が守らないこともある。守られる保証はないと、必要なときに一言伝える
+- 「YuE2 への指示の強さ」は、右上の設定（⚙）で変える。この会話では変えられない
+
+作り直しは、出した ops だけをそのまま実行する。今の曲調の指示には、前の修正で変えた内容がもう入っている。
+
+返し方:
+- instructions_ja: これまでの会話全体で、ユーザーがこの曲に指示してきた内容の要約（今回の発言も含める）。「・どこを: 指示の中身」の箇条書きで短く。
+  取り消された指示は入れない。感情的な言葉と、ユーザーが言っていないことは入れない
+- reply_ja: ユーザーへの会話の返事だけ。1〜3 文で短く。細かい中身は details に書く。聞き返すときの質問はここに書く。
+  「この内容で作り直します」「よろしいですか」などの締めの文は書かない（アプリが付ける）
+- details: 修正の内容。見出しごとのまとまりの配列。変更がないときは空の配列
+  - title は見出し（「作り直す範囲」「楽器」「雰囲気」「速さ」など）、items は 1 つが 1 行
+  - 変える前と後があるものは before と after に入れ、text は空。それ以外は text に入れ、before と after は空。section は空の文字列
+  - 「作り直す範囲」は必ず書く（「1:03から最後まで。それより前は元の音のまま」「曲全体」など）
+  - 前の提案から変わらない行は、一字一句そのまま写して new を false。今回の発言で足した・変えた行だけ new を true
+- ops: まだ決まっていない（聞き返す・相談する）ときは空の配列
+- ready: ops がそろっていて、作り直してよい状態なら true
+- 指示があいまいなら、推測で作り直さずに聞き返す（どこから直すかが分からないときなど）
+- go: ユーザーの新しい発言が、直前にあなたが出した提案への同意だけなら true。このとき ops と details は空の配列、ready は false、reply_ja は「作り直しを始めます。」のように短くする。
+  何か付け足したり変えたりしているとき、提案がまだ出ていないときは false"""
+
+BGM_CHAT_SCHEMA = json.loads(json.dumps(CHAT_SCHEMA))
+BGM_CHAT_SCHEMA["properties"]["ops"]["items"] = {"type": "object", "properties": {
+    "type": {"type": "string", "enum": ["from", "style", "tempo", "key", "new_melody", "replay", "title"]},
+    "sec": {"type": "number"}, "style": {"type": "string"}, "bpm": {"type": "integer"}, "key": {"type": "string", "enum": BGM_KEYS},
+    "scale": {"type": "string", "enum": ["major", "minor"]}, "title": {"type": "string"}}, "required": ["type"], "additionalProperties": False}
+
+
+def bgm_problems(meta, ops):
+    """BGM の修正の操作の誤り（日本語の文の一覧）。なければ空"""
+    by, bad = {o.get("type"): o for o in ops}, []
+    kinds = set(by) - {"title"}
+    if len(by) != len(ops):
+        bad.append("同じ種類の操作が 2 つあります")
+    if kinds - {"from", "style", "tempo", "key", "new_melody", "replay"}:
+        bad.append("BGM では使えない操作です")
+    if "from" in by:
+        sec, end = by["from"].get("sec"), len(meta.get("tokens") or []) / 25
+        if not end:
+            bad.append("この曲は、途中から作り直すためのデータ（演奏データ）を残す前に作ったので、途中からの作り直しはできません。曲全体の作り直しはできます")
+        elif not isinstance(sec, (int, float)) or not 5 <= sec <= end - 10:
+            bad.append(f"作り直しを始める所は、0:05 から {int(end - 10) // 60}:{int(end - 10) % 60:02d} の間にしてください")
+        if kinds & {"tempo", "key", "new_melody", "replay"}:
+            bad.append("途中からの作り直しでは、キー・速さ・メロディは変えられません")
+    if "replay" in by and kinds != {"replay"}:
+        bad.append("「別の演奏にする」は、ほかの操作と一緒に使えません")
+    if "style" in by and not orders.has(by["style"].get("style") or "", "instrumental"):
+        bad.append("曲調の指示に instrumental が入っていません")
+    if "tempo" in by and not 60 <= (by["tempo"].get("bpm") or 0) <= 200:
+        bad.append("BPM は 60〜200 にしてください")
+    if "key" in by and by["key"].get("key") not in BGM_KEYS:
+        bad.append("キーが分かりません")
+    return bad
+
+
+def bgm_chat(meta, sections, history, message, dev=None):
+    """できた BGM の修正の相談。引数と返り値は chat と同じ"""
+    t = lambda x: f"{int(x) // 60}:{int(x) % 60:02d}"
+    info = f"""
+
+今の曲:
+- タイトル: {meta.get('title') or '（なし）'}
+- キー: {meta.get('key')} {meta.get('scale', 'major')} / BPM: {meta.get('bpm')} / 長さ: {t(meta.get('length') or 0)}
+- 曲調の指示: {meta.get('style')}
+- 最初の依頼: {meta.get('description') or '（なし）'}
+- 楽譜の区切り（時間は目安。実際の音は数秒ずれることがある）: {"、".join(f"{name} {t(a)}〜{t(b)}" for _i, name, _o, a, b, *_ in sections)}
+- 途中からの作り直し（from）: {"使える" if meta.get("tokens") else "使えない（途中から作り直すためのデータを残す前に作った曲のため）。途中だけ直したいと言われたら、そう伝えて、曲全体の作り直しを案内する"}"""
+    talk = "\n".join(("ユーザー: " if h["role"] == "user" else "あなた: ") + h["text"] for h in history)
+    prompt = f"これまでの会話:\n{talk or '（なし）'}\n\nユーザーの新しい発言: {message}"
+    dev = dev_enabled() if dev is None else (dev and dev_enabled())
+    system, note = BGM_CHAT_SYSTEM + (DEV_NOTE if dev else "") + capabilities_text() + info, ""
+    for k in range(ORDER_RETRY + 1):
+        out, writer = ask_json(system, prompt + note, BGM_CHAT_SCHEMA, timeout=300, dev=dev)
+        for key, v in (("reply_ja", ""), ("ops", []), ("ready", False), ("details", []), ("go", False), ("instructions_ja", "")):
+            out.setdefault(key, v)
+        for o in out["ops"]:
+            if o.get("type") == "style" and o.get("style"):   # 新しく作るときと同じく、歌なしの言葉を必ず入れる
+                o["style"] = ", ".join([o["style"].strip().rstrip(".,")] + [w for w in NO_VOICE if not orders.has(o["style"], w)])
+        bad = bgm_problems(meta, out["ops"])
+        if not bad:
+            out["writer"] = writer
+            return out
+        note = "\n\n前のあなたの返事の ops には、次の誤りがありました。直して返事を書き直してください:\n" + "\n".join("- " + b for b in bad)
+    raise ClaudeError("修正の内容を決められませんでした: " + "／".join(bad))
+
+
 TITLE_SYSTEM = """あなたは日本語ロックの作詞家です。渡された歌詞の曲に、タイトルを 1 つ付けます。
 - 歌詞のテーマやサビの言葉をもとに、短く（目安 2〜12 文字）。英語のフレーズが中心の曲なら英語でもよい
 - 既存の有名な曲と同じタイトルは避ける。かぎかっこや記号で囲まない"""

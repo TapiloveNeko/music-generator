@@ -352,9 +352,32 @@ def analyze(song, stems, drum_dir, bpm_hint=None):
     hits = drum_hits(drum_dir)
     tempo, beats = beats_and_bars(mix, drm, bpm_hint)
     bars = bars_from(beats, hits)
-    import essentia.standard as es
-    key, scale, _ = es.KeyExtractor(profileType="edma")(librosa.resample(mix, orig_sr=SR, target_sr=44100))
-    key_root = NOTE.index({"A#": "Bb", "D#": "Eb", "G#": "Ab", "Db": "C#", "Gb": "F#"}.get(key, key)) if key in NOTE or key in ("A#", "D#", "G#", "Db", "Gb") else 0
+    # キー: 耳に近い判定（keyjudge.py。曲全体で判定し、歌声の転調も含む。2026-12-05 から Essentia は使わない）
+    # 外れ音は、歌詞の所に限らないと間奏の掛け声や楽器の混ざりを拾うので、歌詞の分からない参考曲では出さない
+    import keyjudge
+    acc_k = sum(load(f"{stems}/{n}.wav") for n in ("Guitar", "Piano", "Other"))
+    rs = lambda a, r: librosa.resample(np.asarray(a, dtype=np.float32), orig_sr=SR, target_sr=r)
+    bass = load(f"{stems}/Bass.wav")
+    M_k = keyjudge.measure(rs(voc, 16000), rs(bass, 16000), rs(acc_k, 22050))
+    kj = keyjudge.judge(M_k)
+    # 曲の構成（sections.py。music-separator と同じ）を推定して、長調・短調をサビで決め、区切りごとの長調・短調も出す（2026-12-06）
+    try:
+        import sections
+        st_k = {"vocals": voc, "drums": drm, "bass": bass}
+        for n in ("Guitar", "Piano", "Other"):
+            st_k[n.lower()] = load(f"{stems}/{n}.wav")
+        st_k = {k: (v if SR == 22050 else rs(v, 22050)) for k, v in st_k.items()}
+        kj["sections"] = sections.estimate(st_k, M_k, kj)
+        keyjudge.apply_sections(M_k, kj, kj["sections"])
+    except Exception as e:
+        print("曲の構成を推定できませんでした:", e, flush=True)
+    kj_order = dict(kj, accidentals=[])   # 表記用: キーを出てきた順に並べる（2026-12-24）
+    try:
+        keyjudge._order_by_appearance(M_k, kj_order, kj.get("sections"))
+    except Exception as e:
+        print("キーを出てきた順に並べられませんでした:", e, flush=True)
+    key, scale = keyjudge.ASCII[kj["key"]["tonic"]], kj["key"]["mode"]
+    key_root = kj["key"]["tonic"]
 
     t, midi, on, vrms = vocal_track(voc)
     notes = vocal_notes(t, midi, on)
@@ -381,7 +404,7 @@ def analyze(song, stems, drum_dir, bpm_hint=None):
     chs = chords(acc, bars, key_root, scale == "minor")
 
     loud_ref = np.percentile(energy, 90)
-    result = {"曲の長さ（秒）": round(dur, 1), "テンポ": round(tempo, 1), "キー（測定）": f"{key} {scale}", "調性": "minor" if scale == "minor" else "major",
+    result = {"曲の長さ（秒）": round(dur, 1), "テンポ": round(tempo, 1), "キー（測定）": f"{key} {scale}", "キー（転調を含む）": keyjudge.label(kj_order), "調性": "minor" if scale == "minor" else "major",
               "小節の数": len(bars), "区切り": []}
     for s in secs:
         a, b = s["bars"]

@@ -57,6 +57,8 @@ def spelling(key):
                 if d == (-1 if flat else 1):
                     table[pc] = (l, d)
                     break
+            else:   # シャープ・フラットの多いキーでは、白鍵の音（例: G#マイナーのラ）はナチュラルで書く
+                table[pc] = next((l, 0) for l in LETTERS if NATURAL[l] == pc)
     return table
 
 
@@ -128,25 +130,34 @@ def _key_of(abc):
 
 
 def _map_music(abc, fn_for, key_out, chord_semis_for):
-    """楽譜の各行を書き換える。fn_for(section_index, voice) が高さの変換（None なら変えない）"""
+    """楽譜の各行を書き換える。fn_for(section_index, voice, key) が高さの変換（None なら変えない）。key はその行のキー。
+    途中でキーが変わる楽譜（K: の行がある）は、行ごとのキーで読み、key_out と同じだけ動かしたキーで書く"""
     key_in = _key_of(abc)
-    lines, sec, voice = [], -1, None
+    delta = tonic(key_out) - tonic(key_in)
+
+    def out_of(k):
+        return key_out if k == key_in else k if delta % 12 == 0 else key_name(tonic(k) + delta, is_minor(k))
+    lines, sec, voice, cur = [], -1, None, {}
     for line in abc.splitlines():
         if line.startswith("% "):
             sec += 1; lines.append(line); continue
         if line.startswith("K:"):
-            lines.append("K:" + key_out); continue
+            k = line[2:].strip()
+            if sec >= 0:
+                cur[voice] = k
+            lines.append("K:" + out_of(k)); continue
         if line.startswith("V:"):
             voice = line.split()[1] if len(line.split()) > 1 else voice
             lines.append(line); continue
         if sec < 0 or voice is None or re.match(r"^[A-Za-z]:", line):
             lines.append(line); continue
-        fn = fn_for(sec, voice)
+        k = cur.get(voice, key_in)
+        fn = fn_for(sec, voice, k)
         cs = chord_semis_for(sec, voice)
-        if fn is None and cs == 0 and key_in == key_out:
+        if fn is None and cs == 0 and k == out_of(k):
             lines.append(line); continue
         bars = line.split("|")
-        lines.append("|".join(rewrite_bar(b, key_in, key_out, fn or (lambda p: p), cs) if b.strip() else b for b in bars))
+        lines.append("|".join(rewrite_bar(b, k, out_of(k), fn or (lambda p: p), cs) if b.strip() else b for b in bars))
     return "\n".join(lines) + ("\n" if abc.endswith("\n") else "")
 
 
@@ -154,23 +165,23 @@ def transpose(abc, semitones, key=None):
     """曲全体を semitones 半音動かす。key を渡せば、そのキー名で書く（例: 'Ab'）"""
     k = _key_of(abc)
     key = key or key_name(tonic(k) + semitones, is_minor(k))
-    return _map_music(abc, lambda s, v: (lambda p: p + semitones), key, lambda s, v: semitones)
+    return _map_music(abc, lambda s, v, k_: (lambda p: p + semitones), key, lambda s, v: semitones)
 
 
 def shift_melody(abc, section_indexes, steps, octave=0):
     """指定した区切りの歌（Vocal）だけを、音階に沿って steps 段（と octave オクターブ）動かす"""
-    k = _key_of(abc)
-    t = tonic(k)
-    scale = [(t + d + (9 if is_minor(k) else 0)) % 12 for d in MAJOR]   # 平行調も同じ音階
+    def mover(k):   # k: その行のキー（途中でキーが変わる楽譜があるため）
+        t = tonic(k)
+        scale = [(t + d + (3 if is_minor(k) else 0)) % 12 for d in MAJOR]   # 平行調も同じ音階
+        ladder = [p for p in range(128) if p % 12 in scale]   # 音階の音を低い順に並べたもの
 
-    ladder = [p for p in range(128) if p % 12 in scale]   # 音階の音を低い順に並べたもの
-
-    def move(p):
-        extra = 0 if p % 12 in scale else 1   # 音階にない音は、半音下の音階の音として動かし、ずれを戻す
-        return ladder[ladder.index(p - extra) + steps] + extra + 12 * octave
+        def move(p):
+            extra = 0 if p % 12 in scale else 1   # 音階にない音は、半音下の音階の音として動かし、ずれを戻す
+            return ladder[ladder.index(p - extra) + steps] + extra + 12 * octave
+        return move
 
     idx = set(section_indexes)
-    return fix_broken_ties(_map_music(abc, lambda s, v: move if (s in idx and v == "Vocal") else None, k, lambda s, v: 0))
+    return fix_broken_ties(_map_music(abc, lambda s, v, k: mover(k) if (s in idx and v == "Vocal") else None, _key_of(abc), lambda s, v: 0))
 
 
 def fix_broken_ties(abc):
@@ -482,6 +493,8 @@ def apply_moves(abc, move):
         if line.startswith("V:"):
             voice = line.split()[1] if len(line.split()) > 1 else voice
             continue
+        if started and voice == "Vocal" and line.startswith("K:"):   # 途中でキーが変わる楽譜
+            key = line[2:].strip()
         if not started or voice != "Vocal" or re.match(r"^[A-Za-z]:", line):
             continue
         bars = line.split("|")
