@@ -54,7 +54,6 @@
   .cfg-row input[type=number] { width: 8rem; }
   .cfg-meta { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: .6rem; font-size: 1.3rem; color: rgba(255,255,255,.8); }
   .cfg-meta button { flex: none; border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.05); border-radius: 8px; padding: .4rem 1rem; color: #fff; cursor: pointer; font-size: 1.2rem; }
-  .key-clear { flex: none; border: 1px solid rgba(255,255,255,.3); background: rgba(255,255,255,.05); border-radius: 8px; padding: .4rem 1rem; color: #fff; cursor: pointer; font-size: 1.2rem; }
   [hidden] { display: none !important; }
 
   /* 入力欄などの幅は前のまま（枠 900px から左右の余白 3rem を引いた幅） */
@@ -73,7 +72,9 @@
     width: 100%; padding: .8rem 1rem; border-radius: 10px; border: 1px solid transparent;
     background: rgba(0,0,0,.3); color: #fff; font-size: 1.2rem; outline: none;
   }
-  select:focus, input:focus, textarea:focus { border-color: rgba(255,255,255,.3); background: rgba(0,0,0,.4); }
+  /* 右端の矢印は自分で描く（ブラウザの矢印は、余白を付けても右端に寄る） */
+  select { -webkit-appearance: none; appearance: none; padding-right: 3.6rem; background: rgba(0,0,0,.3) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8' fill='none' stroke='white' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 6 6l4.5-4.5'/%3E%3C/svg%3E") no-repeat right 1.4rem center / 1.2rem .8rem; }
+  select:focus, input:focus, textarea:focus { border-color: rgba(255,255,255,.3); background-color: rgba(0,0,0,.4); }
   textarea { resize: none; line-height: 1.7; }
   textarea:disabled { opacity: .4; }
   .check { display: flex; align-items: center; gap: .6rem; color: #fff; font-size: 1.2rem; margin: 0; cursor: pointer; }
@@ -125,9 +126,9 @@
   .ref-part .opts { display: flex; gap: .8rem; flex-wrap: wrap; }
   .ref-part .opts button.on { background: #8e44ad; border-color: #8e44ad; color: #fff; }
   /* 参考曲についての誤りは、すぐ上の参考曲の欄にくっつけ、下の「文章で直す」「選んで直す」とは間をあける（2026-12-04 ユーザー） */
-  #chatRefPart:has(+ #chatRefErr:not([hidden])) { margin-bottom: 0 !important; }
-  #chatRefErr { margin-top: .4rem; margin-bottom: 2rem !important; }
-  .ref-row:has(+ #chatRefPart[hidden] + #chatRefErr:not([hidden])) { margin-bottom: 0 !important; }
+  [data-c="chatRefPart"]:has(+ [data-c="chatRefErr"]:not([hidden])) { margin-bottom: 0 !important; }
+  [data-c="chatRefErr"] { margin-top: .4rem; margin-bottom: 2rem !important; }
+  .ref-row:has(+ [data-c="chatRefPart"][hidden] + [data-c="chatRefErr"]:not([hidden])) { margin-bottom: 0 !important; }
   #detail .prog-time { margin-top: 4rem; }   /* 案ごとの経過と経過時間の間を広めにあける（2026-12-02 ユーザー） */   /* 「Modal で作曲中…」の下を広めにあける（2026-12-02 ユーザー） */
   #detail .prog { display: inline-block; text-align: left; }   /* 経過のかたまりは真ん中に置き、中の行は左をそろえる */
   @keyframes pulse { 50% { opacity: .5; } }
@@ -148,7 +149,7 @@
   .acc-pop { position: absolute; z-index: 60; display: flex; flex-direction: column; gap: 1.2rem; max-width: calc(100vw - 16px); text-align: left; font-size: 1.3rem; line-height: 1.6; color: #fff; background: #0f1528; border: 1px solid rgba(255,255,255,.2); border-radius: 8px; padding: 1.2rem 1.6rem; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
   .acc-pop .keep { white-space: pre-line; }
   .acc-pop button { font: inherit; color: #fff; background: none; border: none; padding: 0; cursor: pointer; }
-  .acc-pop .rng { text-decoration: underline dotted; text-underline-offset: 4px; white-space: nowrap; }
+  .acc-pop .rng { text-decoration: underline dotted; text-underline-offset: 4px; text-align: left; }
   .acc-pop .rng:hover { color: #7dd3fc; }
   .acc-pop .fig { width: min(460px, calc(100vw - 64px)); margin: .4rem 0 .8rem; }
   .acc-pop .fig svg { display: block; width: 100%; height: auto; cursor: pointer; }
@@ -158,10 +159,11 @@
   /* 「指定:」の右に中身を並べ、2行目（ご指示の文）も 1行目の書き出しにそろえる */
   .run-cond.spec { display: flex; gap: .4em; }
   .run-cond.spec > span { flex: none; }
-  /* 「指定:〜判定:」: 入力欄で入れた改行はそのまま見せ、合わせて 5 行を超えるときは 5 行だけ見せて「すべて表示」で開く */
+  /* 「指定:〜作り直し方:」: 入力欄で入れた改行はそのまま見せ、合わせて 5 行を超えるときは 5 行だけ見せて「すべて表示」で開く */
   .run-cond { line-height: 1.6; }
   .keep-lines { white-space: pre-wrap; }
   .cond-box.folded { overflow: hidden; }
+  .judge-box { margin: 1.2rem 0; }
   .player button svg { pointer-events: none; }
   /* 曲の画面のセクション（最初の曲と、相談して直した曲）。2 つ目からは区切り線を入れ、タイトルの上の余白を詰める */
   .song-sec.later { border-top: 1px solid rgba(255,255,255,.15); margin-top: 4rem; padding-top: 2rem; }
@@ -214,12 +216,20 @@
   .chat { display: flex; flex-direction: column; gap: .75rem; max-height: 75vh; overflow-y: auto; margin-bottom: 1rem; }
   .msg { max-width: 85%; border-radius: 12px; padding: .8rem 1.1rem; font-size: 1.3rem; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
   .msg.user { align-self: flex-end; background: var(--secondary); }
+  .msg.err { color: #ff8f82; }
   .msg.ai { align-self: flex-start; background: rgba(0,0,0,.3); }
   .msg.wait { opacity: .6; animation: pulse 2s ease-in-out infinite; }
   .msg.wait-box { display: flex; align-items: center; gap: 1.2rem; }
   .msg.wait-box .wait-text { opacity: .6; animation: pulse 2s ease-in-out infinite; }
   .wait-cancel { background: #facc15; border: none; color: #1a1a1a; font-weight: 500; border-radius: 6px; padding: .4rem 1rem; font-size: 1.2rem; cursor: pointer; flex: none; }
   .wait-cancel:hover { background: #eab308; }
+  .ask-box { padding: 1rem 1.2rem; border-radius: 10px; border: 1px solid rgba(255,255,255,.25); background: rgba(0,0,0,.25); font-size: 1.3rem; line-height: 1.7; }
+  .msg .ask-box { margin-top: .8rem; font-size: 1em; }
+  .ask-box .ask-text { white-space: pre-line; opacity: .85; margin: .3rem 0; max-height: 24rem; overflow-y: auto; }
+  .ask-box .ask-btns { display: flex; gap: .8rem; margin-top: .6rem; }
+  .msg .ask-box .btn-sub { margin-top: 0; }
+  .msg .ask-box .btn-sub.no, .ask-box .btn-sub.no { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.25); }
+  .msg-warn { font-size: .95em; color: #f87171; margin-top: .4rem; }
   .msg-note { font-size: .8em; opacity: .7; margin-top: .3rem; }
   .msg.cancelled { opacity: .55; }
   .chat-row { display: flex; gap: .75rem; align-items: flex-end; }
@@ -296,6 +306,9 @@
   <div class="set-head"><h2>できること</h2><button id="capClose" type="button" aria-label="できることを閉じる">×</button></div>
   <div class="hint">確かめ済み = 実際に曲を作って指示どおりになったもの。まだ試していない = 仕組みはあるが、失敗することがあるもの。<br>
   作り直す前の「以下の内容で作り直しますか？」が頼んだことと違えば、会話で言い直してください。中身は合っているのに結果が違うときは、アプリを作っている Claude（Claude Code）に伝えてください。</div>
+  <h3>試した結果の記録</h3>
+  <div id="trialList"></div>
+  <div class="field-err" id="trialErr" hidden></div>
   <div id="capList"></div>
 </div>
 <div id="setBack" class="set-back" hidden></div>
@@ -313,13 +326,25 @@
     <button type="button" class="seg-btn ai-btn" data-ai="chatgpt" role="radio">ChatGPT</button>
     <button type="button" class="seg-btn ai-btn" data-ai="gemini" role="radio">Gemini</button>
   </div>
-  <div id="geminiBox" class="mt" hidden>
-    <div class="seg"><input id="geminiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Gemini の API キー" aria-label="Gemini の API キー" style="flex:3 1 0;min-width:0">
-      <button type="button" class="seg-btn" id="geminiSave">保存して使う</button></div>
-    <div class="hint" id="geminiState"></div>
-  </div>
+  <label for="aiModel" style="margin-top:1.2rem">モデル（上にあるほど賢い）</label>
+  <select id="aiModel"></select>
   <div class="field-err" id="aiErr" hidden></div>
   <div class="hint" id="aiNote" style="white-space:pre-line;margin-bottom:2rem"></div>
+  <h3>AI による書き換え</h3>
+  <div class="seg" role="radiogroup" aria-label="AI による書き換え">
+    <button type="button" class="seg-btn aw-btn" data-on="1" role="radio">ON</button>
+    <button type="button" class="seg-btn aw-btn" data-on="" role="radio">OFF</button>
+  </div>
+  <div class="field-err" id="awErr" hidden></div>
+  <div class="hint" id="awNote" style="white-space:pre-line;margin-bottom:2rem"></div>
+  <div id="moveBox" hidden>
+    <h3>スマホ用のサーバーへ曲を送る</h3>
+    <label for="movePw">合言葉</label>
+    <input id="movePw" type="password" autocomplete="off">
+    <button type="button" id="moveBtn" class="btn-sub" style="margin-top:1rem">まだ送っていない曲を送る</button>
+    <div class="field-err" id="moveErr" hidden></div>
+    <div class="hint" id="moveNote" style="white-space:pre-line;margin-bottom:2rem">このブラウザにある曲を、相談の会話ごとサーバーに写します。ここの曲は消えません。サーバーにもうある曲は送りません（上書きしません）。</div>
+  </div>
   <h3>YuE2 への指示の強さ</h3>
   <div class="cfg-row">
     <input type="range" id="cfg_range" min="0" max="20" step="0.1" value="1" list="cfg_ticks" aria-label="YuE2 への指示の強さ（つまみ）">
@@ -358,6 +383,7 @@
   <main class="relative z-10 flex-1 p-8 md:p-12"><div class="content">
     <div id="storeWarn" hidden class="mb-6 md:mb-8 flex items-start gap-4 p-4 md:p-6 rounded-[10px] bg-danger/20 border border-danger/60 text-[1.4rem] md:text-[1.5rem] text-white leading-relaxed"></div>
 
+    <div id="trialAsk" class="ask-box" hidden style="margin-bottom:1.5rem"></div>
     <div class="kinds" id="kindTabs" style="margin-bottom:1.5rem"><button type="button" class="kind-btn" data-kind="song">歌</button><button type="button" class="kind-btn" data-kind="bgm">BGM</button></div>
 
     <!-- 入力フォーム（BGM） -->
@@ -394,7 +420,7 @@
         </div>
         <div class="ref-part" id="refPart" hidden></div>
         <div class="field-err" id="refErr" hidden></div>
-        <div class="hint">参考曲をアップロードすると、Mac の中で曲を楽器ごとに分けて、構成と長さ・盛り上がり方・歌い方・音域・早口の度合い・ドラム／ベース／ギターの弾き方・コード進行を測り、<span class="aiName">Claude</span> が曲調の指示と歌詞の構成に反映します。キーと BPM は上に書いた指定が優先です。対応: wav / mp3 / flac / m4a / ogg / mp4</div>
+        <div class="hint">参考曲をアップロードすると、アプリの中で曲を楽器ごとに分けて、構成と長さ・盛り上がり方・歌い方・音域・早口の度合い・ドラム／ベース／ギターの弾き方・コード進行を測り、<span class="aiName">Claude</span> が曲調の指示と歌詞の構成に反映します。キーと BPM は上に書いた指定が優先です。対応: wav / mp3 / flac / m4a / ogg / mp4</div>
       </div>
 
       <div class="panel">
@@ -461,6 +487,52 @@
 </div></div>
 
 <script>
+// ---------- サーバーに置いたとき（2026-12-28 ユーザー「スマホからリンクを開いて自分だけが使えるように」） ----------
+// 画面を GitHub Pages から開いたときだけ、呼び出し（"/status" など）をサーバーへ向け、合言葉を付ける。Mac で開いたときは何もしない。
+// 合言葉は app/online.py が確かめる。違うときは欄を出し、合ったら止まっていた呼び出しを続ける
+const SERVER_URL = "https://tapiloveneko-music-separator.hf.space/generator";
+const SERVER = location.hostname.endsWith(".github.io") ? SERVER_URL : (window.MG_SERVER || "");
+if (SERVER) {
+  const PW_KEY = "music-gen:password", rawFetch = window.fetch.bind(window);
+  let pw = "", asking = null;
+  try { pw = localStorage.getItem(PW_KEY) || ""; } catch (e) {}
+  const askPassword = why => asking || (asking = new Promise(done => {
+    const box = document.createElement("form");
+    box.style.cssText = "position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.2rem;padding:2.4rem;background:#16213e;color:#fff";
+    box.innerHTML = `<label for="pwIn" style="font-size:1.6rem">合言葉</label>
+      <input id="pwIn" type="password" autocomplete="current-password" style="width:min(320px,100%);font-size:1.6rem;padding:1rem 1.4rem;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.3);color:#fff">
+      <div id="pwErr" class="field-err" style="margin:0"></div>
+      <button type="submit" class="btn-sub">開く</button>`;
+    document.body.appendChild(box);
+    const err = box.querySelector("#pwErr"), inp = box.querySelector("#pwIn");
+    err.textContent = pw ? why : "";
+    inp.focus();
+    box.onsubmit = async ev => {
+      ev.preventDefault();
+      const v = inp.value.trim();
+      if (!v) { err.textContent = "合言葉を入れてください"; return; }
+      err.textContent = "";
+      try {
+        const res = await rawFetch(SERVER + "/version", {headers: {Authorization: "Bearer " + encodeURIComponent(v)}});
+        if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "サーバーの返事がおかしいです。少し待ってからもう一度押してください"; return; }
+      } catch (e) { err.textContent = "サーバーにつながりませんでした。少し待ってからもう一度押してください"; return; }
+      pw = encodeURIComponent(v);
+      try { localStorage.setItem(PW_KEY, pw); } catch (e) {}
+      box.remove(); asking = null; done();
+    };
+  }));
+  window.fetch = async (url, opt = {}) => {
+    if (typeof url !== "string" || !url.startsWith("/")) return rawFetch(url, opt);
+    for (;;) {
+      const used = pw;
+      const res = await rawFetch(SERVER + url, {...opt, headers: {...(opt.headers || {}), Authorization: "Bearer " + pw}});
+      if (res.status !== 401 && res.status !== 429) return res;
+      const j = await res.clone().json().catch(() => ({}));
+      if (!j.need_password) return res;
+      if (used === pw) await askPassword(j.error || "合言葉が違います");
+    }
+  };
+}
 // 表示は music-separator と同じく ♭ を先に書く（ACE-Step に渡す書き方はサーバー側で決める）
 const TONICS = ["C","D♭ / C♯","D","E♭ / D♯","E","F","G♭ / F♯","G","A♭ / G♯","A","B♭ / A♯","B"];
 const $ = id => document.getElementById(id);
@@ -485,14 +557,14 @@ const cfgClamp = v => Math.round(Math.min(20, Math.max(0, isFinite(+v) && String
 const GPU_KEY = "music-gen:gpu";
 const GPU_NOTE = {
   modal: "・有料（1曲 およそ0.1ドル）\n・すぐ始まり、1曲 約2分で終わります",
-  kaggle: "・無料（GPU は週30時間まで）\n・GPU が空くまで順番待ちがあります。1時間以上待つこともあります\n・歌は1回 約45〜65分かかります。キーやBPMが外れると作り直すので、さらに延びます\n・BGM（約4分の曲）は2案同時で約80分でした（順番待ちは別。1回測っただけです）\n・2案まで同時に作ります。3案目からは順番に作ります\n・歌詞の時間合わせのやり直しは Modal で動くため、Kaggle を選んでいる間は行いません\n・歌を最後まで作れるかは、まだ確かめていません（BGM は作れました）",
+  kaggle: "・無料（GPU は週30時間まで）\n・GPU が空くまで順番待ちがあります。1時間以上待つこともあります\n・歌は1回 約45〜65分かかります。キーやBPMが外れると作り直すので、さらに延びます\n・BGM（約4分の曲）は2案同時で約80分でした（順番待ちは別。1回測っただけです）\n・2案まで同時に作ります。3案目からは順番に作ります\n・歌を最後まで作れるかは、まだ確かめていません（BGM は作れました）",
 };
 let gpu = "modal"; try { if (localStorage.getItem(GPU_KEY) === "kaggle") gpu = "kaggle"; } catch (e) {}
 function setGpu(g, refresh = true) {
   gpu = g; try { localStorage.setItem(GPU_KEY, g); } catch (e) {}
   document.querySelectorAll(".gpu-btn").forEach(b => { b.classList.toggle("active", b.dataset.gpu === g); b.setAttribute("aria-checked", b.dataset.gpu === g); });
   $("gpuNote").textContent = GPU_NOTE[g];
-  if (refresh) { updateHints(); bgmHints(); if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x); }
+  if (refresh) { updateHints(); bgmHints(); renderChats(); }
 }
 document.querySelectorAll(".gpu-btn").forEach(b => b.onclick = () => setGpu(b.dataset.gpu));
 setGpu(gpu, false);
@@ -509,12 +581,13 @@ const cfgScale = () => cfgClamp($("cfg_scale").value);
 $("cfg_range").addEventListener("input", () => setCfg($("cfg_range").value));
 $("cfg_scale").addEventListener("change", () => setCfg($("cfg_scale").value));
 $("cfgReset").onclick = () => setCfg(1);
-const setSettings = open => { $("setPanel").hidden = !open; $("setBack").hidden = !open; if (open) $("capPanel").hidden = true; };
+const setSettings = open => { $("setPanel").hidden = !open; $("setBack").hidden = !open; if (open) { $("capPanel").hidden = true; showMove(); } };
 // できること（app/capabilities.json。修正の会話の Claude も同じファイルを読む）
 async function setCaps(open) {
   $("capPanel").hidden = !open; $("setBack").hidden = !open;
   if (!open) return;
   $("setPanel").hidden = true;
+  loadAiWrite();
   try {
     const c = await (await fetch("/capabilities")).json();
     const word = {ok: "確かめ済み", untested: "まだ試していない", no: "できない"};
@@ -526,7 +599,7 @@ async function setCaps(open) {
       `<div class="hint">最終更新: ${esc(c.updated || "")}</div>`;
   } catch (e) { $("capList").innerHTML = `<div class="hint">一覧を読み込めませんでした: ${esc(e.message)}</div>`; }
 }
-// アプリの Claude がソースコードを直したあと、アプリが起動し直すのを待つ（止めるときは app/dev_mode.json の enabled を false に）
+// アプリの Claude がソースコードを直したあと、アプリが起動し直すのを待つ（止めるときは、設定の「AI による書き換え」を OFF に）
 async function waitRestart(reload) {
   // アプリが起動し直すのを待つ（止まる → 動き出す）
   await new Promise(r => setTimeout(r, 4000));
@@ -553,11 +626,12 @@ function setKind(k) {
   $("pageLead").textContent = k === "bgm" ? "作りたいBGMを文章で書いて、AIで歌のない曲を作る" : "作りたい曲を文章で書いて、AIで歌の入った曲を作る";
 }
 document.querySelectorAll("#kindTabs .kind-btn").forEach(b => b.onclick = () => { setKind(b.dataset.kind); show("form"); });
-document.querySelectorAll("#sidebar .kind-btn").forEach(b => b.onclick = () => { setKind(b.dataset.kind); renderList(); if (view === "form") showForm(); });   // 一覧だけ切り替える（開いている曲はそのまま）
+document.querySelectorAll("#sidebar .kind-btn").forEach(b => b.onclick = () => { setKind(b.dataset.kind); if (view === "progress" && status.running && runKind() !== kind) { show("form"); return; } renderList(); if (view === "form") showForm(); });   // 一覧だけ切り替える（開いている曲はそのまま）
+const runKind = () => (status.job || {}).bgm ? "bgm" : "song";   // 今作っているのは歌か BGM か
 function showForm() { $("viewForm").hidden = view !== "form" || kind === "bgm"; $("viewBgm").hidden = view !== "form" || kind !== "bgm"; $("kindTabs").hidden = view !== "form"; }
 function show(v, runId = null, name = null) {
   if (v === "song") { const r = runs.find(x => x.id === runId); if (r) setKind(isBgm(r) ? "bgm" : "song"); }
-  else if (v === "progress" && status.running) setKind((status.job || {}).bgm ? "bgm" : "song");
+  else if (v === "progress" && status.running) setKind(runKind());
   if (v !== "song" || !current || current.runId !== runId || current.name !== name) stopAudio();
   view = v; current = v === "song" ? {runId, name} : null;
   try { localStorage.setItem(VIEW_KEY, JSON.stringify({v, runId, name})); } catch (e) {}   // 再読み込みしたとき、最後に開いていた画面を開くため
@@ -661,49 +735,85 @@ $("bgmGo").onclick = async () => {
 let aiName = "Claude";
 // 設定の「相談する AI」で選ぶ（2026-12-28 ユーザー）。選んだものはサーバー（app/ai_choice.json）に残る
 const AI_NOTE = {
-  claude: "・Claude の有料プランの使用量から引かれます（API の料金はかかりません）\n・相談の中でアプリのプログラムを直せるのは、Claude を選んでいるときだけです",
+  claude: "・Claude の有料プランの使用量から引かれます（API の料金はかかりません）\n・相談の中でアプリのプログラムを直せるのは、Claude を選んでいて、下の「AI による書き換え」が ON のときだけです",
   chatgpt: "・ChatGPT のプランの Codex の枠から引かれます（API の料金はかかりません）。VS Code の Codex と同じ枠で、普通のチャットの枠とは別です\n・無料プランは枠が少なく、戻るまで約30日かかります\n・返事や歌詞の質は Claude と変わることがあります",
-  gemini: "・Google の無料枠で使えます。回数の上限は毎日戻ります\n・無料枠で送った内容（相談の文や歌詞）は、Google の製品の改善に使われることがあります\n・上限に達したモデルがあると、Gemini の別のモデルで書きます\n・返事や歌詞の質は Claude と変わることがあります",
+  gemini: "・Google の無料枠で使えます。回数の上限は毎日戻ります\n・無料枠で送った内容（相談の文や歌詞）は、Google の製品の改善に使われることがあります\n・返事や歌詞の質は Claude と変わることがあります",
 };
-let aiState = {ai: "claude"}, aiView = "claude";
+const AUTO_NOTE = {
+  claude: "・「おまかせ」は Opus 5.5 で書きます",
+  chatgpt: "・「おまかせ」は Codex の標準のモデルで書きます",
+  gemini: "・「おまかせ」は賢い順に試し、混んでいるモデルや上限に達したモデルを飛ばします",
+};
+const FIXED_NOTE = "・選んだモデルだけで書きます。混雑や上限のときは、別のモデルに変えずに赤字で知らせます";
 function showLLM(j) {
-  aiName = j.name || "Claude"; aiState = j;
-  const h = document.querySelector("#chatTitle"); if (h) h.textContent = `この曲を ${aiName} と相談して直す`;
+  aiName = j.name || "Claude";
+  const h = document.querySelectorAll('[data-c="chatTitle"]'); h.forEach(e => e.textContent = `この曲を ${aiName} と相談して直す`);
   document.querySelectorAll(".aiName").forEach(e => e.textContent = aiName);
-  showAi(j.ai || "claude");
-}
-// v: 設定に見せている AI（Gemini のキーを入れる前は、見せているだけで、まだ切り替わっていない）
-function showAi(v) {
-  aiView = v;
+  const v = j.ai || "claude";
   document.querySelectorAll(".ai-btn").forEach(b => { b.classList.toggle("active", b.dataset.ai === v); b.setAttribute("aria-checked", b.dataset.ai === v); });
-  $("aiNote").textContent = AI_NOTE[v];
-  $("geminiBox").hidden = v !== "gemini";
-  const st = $("geminiState"); st.textContent = "";
-  if (v !== "gemini") return;
-  if (aiState.gemini_key) {
-    st.append(`保存したキー: ${aiState.gemini_key}　`);
-    const b = document.createElement("button"); b.type = "button"; b.className = "key-clear"; b.textContent = "キーを消す"; b.onclick = () => setAi("claude", {clear_key: true}); st.append(b);
-  } else {
-    st.append(`キーを保存するまでは、${aiName} のままです。キーは `);
-    const a = document.createElement("a"); a.href = "https://aistudio.google.com/apikey"; a.target = "_blank"; a.rel = "noopener"; a.style.cssText = "color:inherit;text-decoration:underline"; a.textContent = "Google AI Studio"; st.append(a, " で発行できます（無料）。");
-  }
+  $("aiModel").replaceChildren(...[{id: "", name: "おまかせ"}, ...(j.models || [])].map(m => new Option(m.name, m.id)));
+  $("aiModel").value = $("aiModel").dataset.now = j.model || "";
+  $("aiNote").textContent = (j.model ? FIXED_NOTE : AUTO_NOTE[v]) + "\n" + AI_NOTE[v];
 }
-async function setAi(ai, more = {}) {
+async function setAi(ai, model) {   // model を渡さなければ、その AI で前に選んだモデルのまま
   fieldErr("aiErr", "");
-  if (ai === "gemini" && !more.key && !aiState.gemini_key) { showAi("gemini"); $("geminiKey").focus(); return; }
-  const bs = [...document.querySelectorAll(".ai-btn"), $("geminiSave")]; bs.forEach(b => b.disabled = true);
+  const bs = [...document.querySelectorAll(".ai-btn"), $("aiModel")], before = $("aiModel").dataset.now || ""; bs.forEach(b => b.disabled = true);
   try {
-    const r = await fetch("/llm", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ai, ...more})}), j = await r.json();
-    if (!r.ok) { fieldErr("aiErr", j.error || "切り替えられませんでした"); return; }
-    $("geminiKey").value = ""; showLLM(j);
-  } catch (e) { fieldErr("aiErr", "アプリのサーバーにつながりませんでした"); }
+    const r = await fetch("/llm", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ai, model})}), j = await r.json();
+    if (!r.ok) { $("aiModel").value = before; fieldErr("aiErr", j.error || "切り替えられませんでした"); return; }
+    showLLM(j);
+  } catch (e) { $("aiModel").value = before; fieldErr("aiErr", "アプリのサーバーにつながりませんでした"); }
   finally { bs.forEach(b => b.disabled = false); }
 }
 document.querySelectorAll(".ai-btn").forEach(b => b.onclick = () => setAi(b.dataset.ai));
-$("geminiSave").onclick = () => { const key = $("geminiKey").value.trim(); if (key) setAi("gemini", {key}); else fieldErr("aiErr", "Gemini の API キーを入れてください"); };
-$("geminiKey").addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) $("geminiSave").click(); });
+$("aiModel").onchange = () => setAi(document.querySelector(".ai-btn.active").dataset.ai, $("aiModel").value);
+// ---------- AI による書き換え（アプリのプログラム・試した結果の記録）。書く前に必ず聞く（2026-12-28 ユーザー） ----------
+let aiWrite = {enabled: false, rows: [], pending: []};
+// 「〜してもいいですか？」と はい・いいえ。答えの処理で起きた誤りは、その場所に赤字で出す
+function askBox(el, question, text, answer) {
+  el.className = "ask-box"; el.hidden = false;
+  el.innerHTML = `<div>${esc(question)}</div><div class="ask-text">${esc(text)}</div><div class="ask-btns"><button type="button" class="btn-sub yes">はい</button><button type="button" class="btn-sub no">いいえ</button></div><div class="field-err" hidden></div>`;
+  const er = el.querySelector(".field-err"), bs = [...el.querySelectorAll("button")];
+  bs.forEach(b => b.onclick = async () => {
+    bs.forEach(c => c.disabled = true); er.hidden = true;
+    try { await answer(b.classList.contains("yes")); }
+    catch (e) { er.textContent = e.message; er.hidden = false; }
+    finally { bs.forEach(c => c.disabled = false); }
+  });
+  return el;
+}
+async function awSend(path, method, body) {
+  let resp, j;
+  try { resp = await fetch(path, {method, headers: {"Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined}); j = await resp.json(); }
+  catch (e) { throw new Error("アプリのサーバーにつながりませんでした"); }
+  if (!resp.ok) throw new Error(j.error || "書き換えられませんでした");
+  showAiWrite(j);
+}
+function showAiWrite(j) {
+  aiWrite = j;
+  document.querySelectorAll(".aw-btn").forEach(b => { const on = !!b.dataset.on === j.enabled; b.classList.toggle("active", on); b.setAttribute("aria-checked", on); });
+  $("awNote").textContent = j.enabled
+    ? "・書き換える前に、必ず「書き換えてもいいですか？」と聞きます。「はい」を押したときだけ書き換えます\n・書き換えるのは、アプリのプログラム（Claude を選んでいるときだけ）と、試した結果の記録（どの AI でも）です"
+    : "・アプリのプログラムも、試した結果の記録も書き換えません。聞くこともありません\n・試した結果が AI に伝わらないので、同じ機能をまた「まだ試していない」と言うことがあります";
+  const box = $("trialAsk"), p = j.pending || [];
+  if (p.length) askBox(box, p.length > 1 ? `作り直しの結果が${p.length}回分あります。AI の記録に書き足してもいいですか？` : "作り直しの結果を、AI の記録に書き足してもいいですか？", p.map(x => "・" + x.text).join("\n"),
+    yes => awSend("/trials", "POST", {ids: p.map(x => x.id), yes}));
+  else box.hidden = true;
+  $("trialList").innerHTML = (j.rows || []).length ? "" : '<div class="hint">まだ記録はありません。</div>';
+  (j.rows || []).forEach(x => {
+    const d = document.createElement("div"); d.className = "cap-item";
+    d.innerHTML = `<div style="flex:1">${esc(x.text)}</div><button type="button" class="btn-sub" aria-label="この記録を消す">消す</button>`;
+    d.querySelector("button").onclick = async () => { fieldErr("trialErr", ""); try { await awSend("/trials/" + encodeURIComponent(x.id), "DELETE"); } catch (e) { fieldErr("trialErr", e.message); } };
+    $("trialList").appendChild(d);
+  });
+}
+async function loadAiWrite() { try { const r = await fetch("/ai_write"); if (r.ok) showAiWrite(await r.json()); } catch (e) {} }
+document.querySelectorAll(".aw-btn").forEach(b => b.onclick = async () => {
+  fieldErr("awErr", "");
+  try { await awSend("/ai_write", "POST", {enabled: !!b.dataset.on}); renderChats(); } catch (e) { fieldErr("awErr", e.message); }
+});
 async function loadLLM() { try { showLLM(await (await fetch("/llm")).json()); } catch (e) {} }
-loadLLM();
+loadLLM(); loadAiWrite();
 
 // ---------- 参考曲 ----------
 // 選んだらすぐサーバーに送り、返ってきた番号を生成のときに渡す
@@ -822,6 +932,20 @@ $("go").onclick = async () => {
 
 // ---------- 生成中の状態 ----------
 // サーバーには5秒ごとに状態を聞き、表示する時間はブラウザ側で1秒ごとに数えて更新する
+const IDLE_NOTE = () => `今、${runKind() === "bgm" ? "BGM" : "歌"}を${status.kind === "edit" ? "作り直している" : "作っている"}ため、終わるまで押せません（同時に作れるのは 1 回分までです）`;
+// 作っている間は押せないボタン。押せない間は、すぐ下に理由を出す（2026-12-31 ユーザー「非活性になってる理由明示して」）
+function idleBtn(b) {
+  b.classList.add("needs-idle");
+  const n = document.createElement("div"); n.className = "field-err busy-note"; n.style.textAlign = b.classList.contains("btn-primary") ? "center" : "";
+  b.after(n); syncBusy([b]);
+}
+function syncBusy(list = document.querySelectorAll(".needs-idle")) {
+  for (const b of list) {
+    const n = b.nextElementSibling;
+    b.disabled = !!status.running || !!b.dataset.wait;
+    if (n && n.classList.contains("busy-note")) { n.hidden = !status.running; n.textContent = status.running ? IDLE_NOTE() : ""; }
+  }
+}
 let lastRunning = null, pollTimer = null, clockOffset = 0;
 function renderProgress() {
   const s = status;
@@ -831,7 +955,7 @@ function renderProgress() {
   $("spinner").hidden = !s.running;
   $("cancelBtn").hidden = !s.running || !!s.cancel_requested || !!s.finished_at;
   // 並び: 知らせ（detail）→ 案ごとの経過 → 経過時間（キャンセルボタンのすぐ上。2026-12-02 ユーザー）
-  $("detail").textContent = s.detail || "";
+  $("detail").textContent = shortFail(s.detail);
   // Modal から届いた経過（何回目が何の理由で失敗したか）。案数が 2 以上なら、太字の「N案目」の下に案ごとにまとめる
   // 「作成中…」の行は、その案の一番新しい行のときだけ出す（結果が出たら消える）
   const ev = s.running ? (s.progress || []) : [];
@@ -842,9 +966,12 @@ function renderProgress() {
       if (!g) groups.push(g = {case: e.case, items: []});
       g.items.push(e);
     }
+    groups.sort((a, b) => (a.case || 0) - (b.case || 0));
     const box = document.createElement("div"); box.className = "prog";
     for (const g of groups) {
+      const done = g.case != null && g.items.some(e => /完成$/.test(e.text));
       if (g.case != null) { const h = document.createElement("div"); h.className = "prog-case"; h.textContent = `${g.case}案目`; box.appendChild(h); }
+      if (done) { const d = document.createElement("div"); d.textContent = "完成"; box.appendChild(d); continue; }   // できた案は「1案目」の下に「完成」だけ（2026-12-31 ユーザー指定の形）
       g.items.forEach((e, k) => {
         if (e.kind === "start" && k !== g.items.length - 1) return;
         if (e.kind === "start" && g.case == null && e.text === "作曲中…") return;   // 1 案の 1 回目は、上の「Modal で作曲中…」と同じなので出さない
@@ -881,14 +1008,15 @@ async function poll() {
         if (!runs.length) await loadRuns();
         for (const rr of runs) for (const y of rr.songs) if (keyOf(rr, y) === k) {
           const mk = [...(y.chat || [])].reverse().find(c => c.started);
-          if (mk) { mk.started = false; mk.failed = true; mk.text = s.cancelled ? EDIT_CANCELLED : "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + s.detail : ""); await dbPutRun(rr); }
+          if (mk) { mk.started = false; mk.failed = true; mk.text = s.cancelled ? EDIT_CANCELLED : "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + shortFail(s.detail) : ""); await dbPutRun(rr); }
         }
         try { localStorage.removeItem("musicgen_edit_from"); } catch (e) {}
       }
     }
-    if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x);
+    renderChats();
   }
-  $("go").disabled = $("bgmGo").disabled = !!s.running;
+  if (!$("go").classList.contains("needs-idle")) { idleBtn($("go")); idleBtn($("bgmGo")); }
+  syncBusy();
   if (lastRunning && !s.running && s.cancelled) {
     // キャンセルしたときは、お知らせも画面の切り替えもしない（押した時点で入力画面に戻っている）
     // 作り直しのキャンセルは、その曲の会話に「作り直しをキャンセルしました」と残す（2026-12-28 ユーザー）
@@ -899,9 +1027,11 @@ async function poll() {
         if (mk) { mk.started = false; mk.failed = true; mk.text = EDIT_CANCELLED; await dbPutRun(rr); }
       }
       editFrom = null;
-      if (view === "song" && chatShown && $("chat")) renderChat(chatShown.r, chatShown.x);
+      renderChats();
     }
   } else if (lastRunning && !s.running) {
+    const seeing = view === "progress" || view === "song" && runKind() === kind;   // 歌の画面を見ている間に BGM ができても、画面を切り替えない（逆も同じ）
+    loadAiWrite();   // 作り直しの結果を記録してもいいかを聞く（設定が ON のときだけ）
     const id = s.folder;
     await syncAndRender();
     // 2026-11-24: できた・失敗したのお知らせ（上に出る枠）は出さない。失敗は会話に、できた曲は画面に出るので分かる
@@ -914,28 +1044,34 @@ async function poll() {
     }
     if (s.kind === "edit" && s.phase === "失敗" && editFrom) {
       // 修正に失敗したときは、新しい曲の入力画面ではなく、直そうとした曲の画面（会話）に戻し、理由を会話に残す
+      // 上の syncAndRender で曲のデータを読み直しているので、読み直したあとの同じ曲を使う（2027-01-01: 古い方のままだったので会話の欄が見つからず、画面が一番上になっていた）
+      const ek = keyOf(editFrom.r, editFrom.x);
+      for (const rr of runs) for (const y of rr.songs) if (keyOf(rr, y) === ek) editFrom = {r: rr, x: y};
       const {r: er, x: ex} = editFrom;
       ex.chat = ex.chat || [];
       const mk = [...ex.chat].reverse().find(c => c.started);
-      const msg = "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + s.detail : "");   // 理由は全部出す（条件と実際の値を行ごとに書いてあるため）
+      const msg = "作り直しに失敗しました。曲はできていません。" + (s.detail ? "\n" + s.detail : "");
       if (mk) { mk.started = false; mk.failed = true; mk.text = msg; } else ex.chat.push({role: "assistant", failed: true, text: msg});
       await dbPutRun(er);
       // 戻る先は、その曲のまとまり（最初の曲）。2026-11-23: 直した曲そのものを指定していたので「この曲は見つかりません」になった
       const [rid_, ...rest_] = rootKeyOf(er, ex).split("/");
       // 失敗したときは、曲の頭ではなく、会話の最後（失敗の理由）の位置を開く
-      if (view === "progress" || view === "song") { window._openAtChat = true; show("song", rid_, rest_.join("/")); }
-    } else if (s.kind === "edit" && s.phase !== "失敗" && (view === "progress" || view === "song")) {
+      if (seeing) { window._openAtChat = ek; show("song", rid_, rest_.join("/")); }
+    } else if (s.kind === "edit" && s.phase !== "失敗" && seeing) {
       // 修正した曲ができたら、新しくできた曲のセクションの頭を開く
       if (!openFirstSong(id)) show("form");
-    } else if (view === "progress") {
-      if (!openFirstSong(id)) {
-        show("form");
+    } else {
+      const fell = s.kind !== "edit" && s.phase === "失敗" && s.detail;
+      if (view === "progress") { if (!openFirstSong(id)) show("form"); }
+      if (fell) {
         // 曲を作れなかった理由を「生成する」の上に赤字で出す（2026-12-25: 入力画面に戻るだけで、理由が見えなかった）
-        if (s.kind !== "edit" && s.phase === "失敗" && s.detail) fieldErr((s.job || {}).bgm ? "bgmGoErr" : "goErr", s.detail);
+        // ほかの画面を見ている間に失敗したときも書いておく（あとで入力画面を開けば見える。2027-01-01）
+        const e = (s.job || {}).bgm ? "bgmGoErr" : "goErr"; fieldErr(e, s.detail); if (seeing && view === "form") $(e).scrollIntoView({block: "center"});   // 理由が見える位置へ
       }
     }
     if (s.kind === "edit") { editFrom = null; try { localStorage.removeItem("musicgen_edit_from"); } catch (e) {} }
   }
+  if (lastRunning !== null && lastRunning !== s.running) renderChats();   // 作り始めた・終わったら、相談の欄のボタンも出し直す
   lastRunning = s.running;
   renderList();
   if (s.running) pollTimer = setTimeout(poll, 5000);
@@ -978,12 +1114,55 @@ function tx(store, mode, fn) {
     t.onabort = () => reject(t.error);
   }));
 }
-const dbAllRuns = () => tx("runs", "readonly", s => s.getAll());
-const dbPutRun = run => tx("runs", "readwrite", s => s.put(run));
-const dbGetAudio = key => tx("audio", "readonly", s => s.get(key));
-const dbPutAudio = (key, blob) => tx("audio", "readwrite", s => s.put(blob, key));
-const dbDeleteAudio = key => tx("audio", "readwrite", s => s.delete(key));
-const dbDeleteRun = id => tx("runs", "readwrite", s => s.delete(id));
+// サーバーに置いたときは、同じ形のままサーバー側（app/store.py）に残す。スマホでも PC でも同じ曲が見える
+async function store(method, path, body) {
+  const res = await fetch("/store/" + path, {method, body});
+  if (method === "GET" && res.status === 404) return null;
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "サーバーに保存できませんでした");
+  return res;
+}
+const storeKey = key => key.split("/").map(encodeURIComponent).join("/");
+// Mac で開いたときだけ: このブラウザの曲をサーバーへ写す。サーバーが動いているときだけ、設定に出す（2026-12-28）
+const MOVE_URL = window.MG_MOVE_URL || SERVER_URL;
+async function showMove() {
+  if (SERVER) return;
+  try { const r = await fetch(MOVE_URL + "/version"); $("moveBox").hidden = !(await r.json()).need_password; } catch (e) { $("moveBox").hidden = true; }
+}
+$("moveBtn").onclick = async () => {
+  const er = $("moveErr"), note = $("moveNote"), btn = $("moveBtn"), pw = $("movePw").value.trim();
+  er.hidden = true;
+  const call = async (method, path, body) => {
+    let res;
+    try { res = await fetch(MOVE_URL + "/store/" + path, {method, body, headers: {Authorization: "Bearer " + encodeURIComponent(pw)}}); }
+    catch (e) { throw new Error("サーバーにつながりませんでした。少し待ってからもう一度押すと、続きから送ります"); }
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "サーバーに送れませんでした");
+    return res;
+  };
+  btn.disabled = true;
+  try {
+    if (!pw) throw new Error("合言葉を入れてください");
+    const there = new Set((await (await call("GET", "runs")).json()).map(r => r.id));
+    const all = (await dbAllRuns()).filter(r => (r.songs || []).some(x => x.ok)), todo = all.filter(r => !there.has(r.id));
+    let n = 0;
+    for (const run of todo) {
+      note.textContent = `送っています（${++n} / ${todo.length} 回分）。この画面を閉じないでください`;
+      for (const x of run.songs.filter(x => x.ok)) {   // 音を先に送り、全部届いてから曲の情報を送る（途中で切れても、音のない曲ができない）
+        const key = `${run.id}/${x.name}`, blob = await dbGetAudio(key);
+        if (!blob) throw new Error(`「${x.name}」の音がこのブラウザに見つからないため、止めました`);
+        await call("PUT", "audio/" + storeKey(key), blob);
+      }
+      await call("PUT", "run/" + encodeURIComponent(run.id), JSON.stringify({...run, songs: run.songs.filter(x => x.ok)}));
+    }
+    note.textContent = todo.length ? `${todo.length} 回分を送りました。サーバーにもうあった ${all.length - todo.length} 回分は送っていません。` : "全部の曲が、もうサーバーにあります。";
+  } catch (e) { er.textContent = e.message; er.hidden = false; note.textContent = "送り終わった曲は残っています。もう一度押すと、続きから送ります。"; }
+  finally { btn.disabled = false; }
+};
+const dbAllRuns = SERVER ? async () => (await store("GET", "runs")).json() : () => tx("runs", "readonly", s => s.getAll());
+const dbPutRun = SERVER ? run => store("PUT", "run/" + encodeURIComponent(run.id), JSON.stringify(run)) : run => tx("runs", "readwrite", s => s.put(run));
+const dbGetAudio = SERVER ? async key => { const r = await store("GET", "audio/" + storeKey(key)); return r ? r.blob() : undefined; } : key => tx("audio", "readonly", s => s.get(key));
+const dbPutAudio = SERVER ? (key, blob) => store("PUT", "audio/" + storeKey(key), blob) : (key, blob) => tx("audio", "readwrite", s => s.put(blob, key));
+const dbDeleteAudio = SERVER ? key => store("DELETE", "audio/" + storeKey(key)) : key => tx("audio", "readwrite", s => s.delete(key));
+const dbDeleteRun = SERVER ? id => store("DELETE", "run/" + encodeURIComponent(id)) : id => tx("runs", "readwrite", s => s.delete(id));
 
 // サーバーの一時置き場にある回を取り込んで、取り込めたらサーバーから消してもらう
 let syncing = null;
@@ -1031,7 +1210,7 @@ async function loadRuns() {
       if (changed) await dbPutRun(r);
     }
   }
-  catch (e) { runs = []; $("storeWarn").hidden = false; $("storeWarn").textContent = "このブラウザでは曲を保存できません（プライベートブラウズなど）。"; }
+  catch (e) { runs = []; $("storeWarn").hidden = false; $("storeWarn").textContent = SERVER ? e.message : "このブラウザでは曲を保存できません（プライベートブラウズなど）。"; }
 }
 async function syncAndRender() {
   if (!syncing) syncing = syncFromServer()
@@ -1113,7 +1292,7 @@ const judgedKey = x => { const m = x.meta || {}; if ((m.key_result || {}).no_voc
 // 図のデータ（view）のない前の曲は、範囲を流すだけで図は出ない
 const accData = new Map();   // セクションの番号 → 判定の結果
 const accMark = (x, i) => {
-  const d = (x.meta || {}).key_result || {}; accData.set(i, d);
+  const d = (x.meta || {}).key_result || {}; accData.set(i, d); accTiming.set(i, (x.meta || {}).lyric_timing);
   if (!(d.accidentals || []).length && !(d.modulations || []).length && !(d.undetermined || []).length) return "";
   return `<button type="button" class="acc-mark" data-sec="${i}" aria-expanded="false" aria-label="転調・一時的な外れ音">!</button>`;
 };
@@ -1133,8 +1312,11 @@ async function speedShow(i, x) {
 }
 // 「!」のデータがない前の曲は、「今の判定で測り直す」を押すと、曲分離アプリと同じ判定で測る（worker/key_song.py。Mac の中だけで動く）
 const keyRuns = new Map();   // 測り直しの途中・失敗（曲 → {busy, error}）
+// 判定のプログラム（worker/keyjudge.py・sections.py）を直した時刻。これより前に作った曲・測った曲にも、測り直すボタンを出す（2027-01-01: 転調の始まりを直しても、前の曲は 1:00・2:25 のままだった）。判定を直したら、ここも変える
+const JUDGE_SINCE = "20270101-021826";
+const keyOld = (r, x) => ((x.meta || {}).key_ver || String(r.id).slice(0, 15)) < JUDGE_SINCE;
 const keyAgain = (r, x) => {
-  if (((x.meta || {}).key_result || {}).heading) return "";
+  if (((x.meta || {}).key_result || {}).heading && !keyOld(r, x)) return "";
   const busy = (keyRuns.get(`${r.id}/${x.name}`) || {}).busy;
   return `<button type="button" class="key-again" data-k="${esc(`${r.id}/${x.name}`)}"${busy ? " disabled" : ""}>${busy ? "測り直しています（数分かかります）" : "今の判定で測り直す"}</button>`;
 };
@@ -1165,7 +1347,7 @@ async function keyAgainRun(k) {
     if (!x) return;
     const m = x.meta = x.meta || {};
     if (m.bpm_judged == null) { const t = x.name.match(/_BPM(\d+)\.\w+$/); m.bpm_judged = t ? +t[1] : "—"; }
-    m.key_label = j.key_label; m.key_result = j.key_result;
+    m.key_label = j.key_label; m.key_result = j.key_result; m.key_ver = JUDGE_SINCE;
     await dbPutRun(r);
     keyRuns.delete(k); renderList();
     // 画面は「判定」の行だけ書き換える（再生中の曲・書きかけの相談を消さないため）
@@ -1175,14 +1357,32 @@ async function keyAgainRun(k) {
   finally { keyAgainShow(); }
 }
 document.addEventListener("click", e => { const b = e.target.closest && e.target.closest(".key-again"); if (b && !b.disabled) keyAgainRun(b.dataset.k); });
+// 転調した所の文を、出てきた順に 1 行ずつ。転調が終わって元のキーで歌っている所も書く（2026-12-31 ユーザー「途中でA♭ MAJORに変わったなら、それも書け」。曲分離アプリの AudioPlayer.tsx と同じ決まり）
+// 元のキーに戻ったと書くのは、転調の終わりから次の転調（最後なら曲の終わり）までの間に、歌のある区切りが 3 秒以上あるとき
+// 元のキーへ戻った時刻は、戻ったあと最初に歌った所（m.back。keyjudge._mark_back）。back のない前の結果は、歌詞の時刻（timing）で代わりに探す（2027-01-01）
+function modLines(d, timing) {
+  const mods = [...(d.modulations || [])].sort((a, b) => a.start - b.start), home = (d.key || {}).name, out = [];
+  const sung = (d.sections || []).filter(s => !/イントロ|間奏|アウトロ/.test(s[2]));
+  mods.forEach((m, i) => {
+    out.push(`${fmtTime(m.start)}から${m.name}へ転調`);
+    const to = i + 1 < mods.length ? mods[i + 1].start : Infinity;
+    const parts = sung.map(s => [Math.max(s[0], m.end), Math.min(s[1], to)]).filter(([a, b]) => b > a);
+    if (!home || home === m.name || parts.reduce((n, [a, b]) => n + b - a, 0) < 3) return;
+    const sang = (timing || []).flatMap(l => (l.units || []).map(u => u.st)).filter(t => t != null && t >= m.end - 0.1);
+    const back = m.back !== undefined ? m.back : sang.length ? Math.min(...sang) : parts[0][0];
+    if (back != null && back < to) out.push(`${fmtTime(back)}から${home}へ転調`);
+  });
+  return out;
+}
+const accTiming = new Map();   // 曲の番号 → 歌詞の時刻
 const accUI = {pop: null, btn: null, d: null, audio: null, shown: null, raf: 0, end: null, guide: null, token: 0};
 const accRangeOf = p => p.phrase || [Math.max(0, p.start - 3), p.start + p.dur + 1];   // 外れ音の 3 秒前〜終わって 1 秒後
-function accHtml(d) {
+function accHtml(d, timing) {
   const out = [], mods = d.modulations || [];
-  if (mods.length) out.push(`<div class="keep">${mods.map(m => esc(`${fmtTime(m.start)}から${m.name}へ転調`)).join("\n")}</div>`);
+  if (mods.length) out.push(`<div class="keep">${modLines(d, timing).map(esc).join("\n")}</div>`);
   (d.accidentals || []).forEach((a, i) => out.push(`<div><div>${esc(a.note)}</div>${a.places.map((p, j) => {
     const [s, e] = accRangeOf(p);
-    return `<div>${p.text && /「/.test(p.text) ? `<div class="keep">${esc(p.text)}</div>` : ""}<button type="button" class="rng" data-p="${i}-${j}">▶ ${fmtTime(s)}〜${fmtTime(e)}の範囲内</button><div class="fig" data-f="${i}-${j}" hidden></div></div>`;
+    return `<div><button type="button" class="rng" data-p="${i}-${j}">▶ ${p.text && /「/.test(p.text) ? esc(p.text) : `${fmtTime(s)}〜${fmtTime(e)}の範囲内`}</button><div class="fig" data-f="${i}-${j}" hidden></div></div>`;
   }).join("")}</div>`));
   const u = d.undetermined || [];
   if (u.length) out.push(`<div class="keep">判定できない所\n${u.map(z => esc(z.text || "")).join("\n")}</div>`);
@@ -1202,11 +1402,20 @@ function accClose() {
   accUI.pop.remove(); accUI.btn.setAttribute("aria-expanded", "false");
   Object.assign(accUI, {pop: null, btn: null, d: null, audio: null, shown: null, end: null});
 }
-function accOpen(btn) {
+const accFixed = new Map();   // 直した外れ音の場所（元の判定 → 画面に出す形）。保存した曲は書き換えない
+async function accOpen(btn) {
   accClose();
   const pop = document.createElement("div"); pop.className = "acc-pop";
-  const d = accData.get(+btn.dataset.sec) || {};
-  pop.innerHTML = accHtml(d); document.body.appendChild(pop); btn.setAttribute("aria-expanded", "true");
+  const src = accData.get(+btn.dataset.sec) || {}, token = accUI.open = (accUI.open || 0) + 1;
+  if ((src.accidentals || []).length && !accFixed.has(src)) {   // 続いている同じ音をまとめ、歌詞の言葉どおりの文にする（app/acc_text.py）
+    try {
+      const a = await fetch("/acc_places", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({accidentals: src.accidentals, timing: accTiming.get(+btn.dataset.sec) || null})});
+      if (a.ok) accFixed.set(src, {...src, accidentals: (await a.json()).accidentals});
+    } catch (e) { /* つながらなければ、元の文のまま出す */ }
+    if (token !== accUI.open || !btn.isConnected || accUI.pop) return;   // 待つ間に、ほかの所が押された
+  }
+  const d = accFixed.get(src) || src;
+  pop.innerHTML = accHtml(d, accTiming.get(+btn.dataset.sec)); document.body.appendChild(pop); btn.setAttribute("aria-expanded", "true");
   Object.assign(accUI, {pop, btn, d}); accPlace();
   pop.addEventListener("click", e => {
     const b = e.target.closest(".rng"); if (!b) return;
@@ -1371,7 +1580,7 @@ function renderList() {
   $("countText").textContent = `${kind === "bgm" ? "BGM" : "歌"} 保存済み ${gs.length}曲`;
   const ul = $("list");
   ul.innerHTML = "";
-  if (status.running) {
+  if (status.running && runKind() === kind) {   // BGM を作っている間、歌の一覧には出さない（逆も同じ）
     const li = document.createElement("li");
     li.className = "rounded-[10px] px-4 py-3 cursor-pointer transition-colors duration-200 border border-dashed border-white/30 " + (view === "progress" ? "bg-secondary" : "bg-white/5 md:hover:bg-white/10");
     li.innerHTML = `<div class="flex items-start gap-2"><div class="flex-1 min-w-0"><div class="text-[1.4rem] text-white break-all">${status.kind === "edit" ? "修正中" : "生成中"}</div><div class="text-[1.2rem] text-white/70 mt-1">${esc(status.phase || "")}</div></div>
@@ -1393,7 +1602,7 @@ function renderList() {
     li.querySelector(".del").onclick = e => { e.stopPropagation(); deleteGroup(key); };
     ul.appendChild(li);
   }
-  if (!gs.length && !status.running) ul.innerHTML = `<li class="text-[1.3rem] text-white/50 px-2 py-4 leading-relaxed">まだ${kind === "bgm" ? "BGM" : "曲"}がありません。「新しく作る」から生成してください。</li>`;
+  if (!gs.length && !(status.running && runKind() === kind)) ul.innerHTML = `<li class="text-[1.3rem] text-white/50 px-2 py-4 leading-relaxed">まだ${kind === "bgm" ? "BGM" : "曲"}がありません。「新しく作る」から生成してください。</li>`;
 }
 
 // ---------- 作った曲（1曲） ----------
@@ -1440,41 +1649,51 @@ async function renderSong(runId, name) {
   if (!vs.length) { box.innerHTML = '<div class="empty">この曲は見つかりません。</div>'; return; }
   summarizePast(vs);   // 過去の修正の「修正の指示」を、要約に直す（裏で）
   const ci = chatIndex(vs);
-  box.innerHTML = vs.map((v, i) => sectionHtml(v.run, v.x, i, i === ci, verNo(vs, i))).join("");
+  // 相談の欄は、一番新しい回にできた案の全部と、「この案を相談して直す」で選んだ案に付ける（2026-12-31 ユーザー「1案目、2案目にもチャット欄を」）
+  const newestRun = vs[vs.length - 1].run, withChat = (v, i) => i === ci || v.run === newestRun;
+  chatAt.clear(); chatPanels = [];
+  box.innerHTML = withRejects(vs, vs.map((v, i) => sectionHtml(v.run, v.x, i, withChat(v, i), verNo(vs, i))));
+  fillReasons();
   vs.forEach((v, i) => { const b = $(`sec-${i}`).querySelector(".pick-case"); if (b) b.onclick = async () => {
     const er = b.nextElementSibling;
     if (chatBusy) { er.textContent = `${aiName} の返事が終わってから押してください`; er.hidden = false; return; }
     v.x.picked = Date.now(); await dbPutRun(v.run); window._openAtPick = true; renderSong(runId, name);
   }; });
-  const folds = () => vs.forEach((v, i) => { const sec = $(`sec-${i}`); if (sec) setupCondFold(sec.querySelector(".cond-box"), sec.querySelector(".cond-more"), sec.querySelector(".judge-line"), sec.querySelector(".speed-line")); });
+  const folds = () => vs.forEach((v, i) => { const sec = $(`sec-${i}`); if (sec) setupCondFold(sec.querySelector(".cond-box"), sec.querySelector(".cond-more")); });
   folds(); keyAgainShow();
   vs.forEach((v, i) => speedShow(i, v.x));
   window.onresize = folds;   // 画面の幅が変わると折り返しの行数も変わるので、測り直す
   vs.forEach((v, i) => { $(`sec-${i}`).querySelector(".del-sec").onclick = () => deleteSong(v.run, v.x.name); });
   vs.forEach((v, i) => { const pb = $(`past-${i}`); if (pb) pastChat(pb, v.x); });   // その曲で相談した内容（読むだけ・全部表示）
-  const last = vs[ci];
-  const lm = last.x.meta || {};
-  if (lm.abc && lm.style && lm.lyrics) {
-    renderChat(last.run, last.x);
-    $("editN").oninput = () => { try { localStorage.setItem(EDIT_N_KEY, $("editN").value); } catch (e) {} renderChat(last.run, last.x); };
-    $("editN").onchange = () => { $("editN").value = editCount(); };
-    $("chatSend").onclick = () => sendChat(last.run, last.x);
+  vs.forEach((v, i) => {
+    const lm = v.x.meta || {};
+    if (!withChat(v, i) || !(lm.abc && lm.style && lm.lyrics)) return;
+    chatAt.set(v.x, i); chatPanels.push({r: v.run, x: v.x});
+    const $ = inPanel(v.x);
+    renderChat(v.run, v.x);
+    $("editN").oninput = () => { try { localStorage.setItem(EDIT_N_KEY, $("editN").value); } catch (e) {} renderChats(); };
+    $("editN").onchange = () => { document.querySelectorAll('[data-c="editN"]').forEach(e => e.value = editCount()); };
+    $("chatSend").onclick = () => sendChat(v.run, v.x);
     { const ta = $("chatIn"); const grow = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + 2 + "px"; }; ta.addEventListener("input", grow); }
-    $("chatIn").onkeydown = e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendChat(last.run, last.x); } };
-    if (!isBgm(last.run)) { setupManual(last.run, last.x); setupChatRef(last.run, last.x); }   // BGM は、文章での相談だけ
-  }
+    // Enter で送信、Shift+Enter で改行。日本語の変換を決める Enter では送らない（Safari は変換の直後の Enter を keyCode 229 で知らせる）
+    $("chatIn").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); sendChat(v.run, v.x); } };
+    if (!isBgm(v.run)) { setupManual(v.run, v.x); setupChatRef(v.run, v.x); }   // BGM は、文章での相談だけ
+  });
   // 開いたときは、一番新しい曲の頭から（プレーヤーと歌詞を出し終わると上のセクションが伸びるので、最後にもう一度合わせる）
-  const atChat = !!window._openAtChat; window._openAtChat = false;
+  const atChat = window._openAtChat; window._openAtChat = null;   // 失敗の知らせを見せる曲（keyOf の文字）
   const atPick = !!window._openAtPick; window._openAtPick = false;
   const newest = vs.findIndex(v => v.run === vs[vs.length - 1].run);   // 何案か作った回なら、1 案目の頭
   const toLatest = () => {
-    if (atChat) {   // 修正に失敗して戻ったときは、会話の最後（失敗の理由）が見える位置
-      const m = $("chat") && $("chat").lastElementChild; if (!m) return;
-      window.scrollTo(0, Math.max(0, m.getBoundingClientRect().top + window.scrollY - window.innerHeight / 2)); return;
+    const fi = atChat ? vs.findIndex(v => keyOf(v.run, v.x) === atChat) : -1;
+    if (fi >= 0) {   // 修正に失敗したときは、そのセクションの一番下（最後のセクションなら画面の一番下）。知らせが長くて入りきらなければ、知らせの頭から（2027-01-01 ユーザー指定）
+      const c = inPanel(vs[fi].x)("chat"), m = c && c.lastElementChild, sec = $(`sec-${fi}`);
+      const end = fi === vs.length - 1 ? document.documentElement.scrollHeight : sec.getBoundingClientRect().bottom + window.scrollY;
+      const top = m ? m.getBoundingClientRect().top + window.scrollY - 20 : Infinity;
+      window.scrollTo(0, Math.max(0, Math.min(end - window.innerHeight, top))); return;
     }
-    if (atPick) { const p = $("chatTitle"); if (p) window.scrollTo(0, Math.max(0, p.getBoundingClientRect().top + window.scrollY - 80)); return; }
+    if (atPick) { const p = inPanel(vs[ci].x)("chatTitle"); if (p) window.scrollTo(0, Math.max(0, p.getBoundingClientRect().top + window.scrollY - 80)); return; }
     const el = $(`sec-${newest}`); if (!el) return;
-    window.scrollTo(0, newest > 0 ? Math.max(0, el.getBoundingClientRect().top + window.scrollY - 20) : 0); };
+    window.scrollTo(0, newest > 0 ? Math.ceil(el.getBoundingClientRect().top + window.scrollY + el.clientTop) : 0); };   // 区切り線のすぐ下から（上のセクションと線は見せない）
   toLatest();
   // 上の曲の歌詞やプレーヤーがあとから出て高さが変わっても、一番新しい曲の頭に合わせ続ける（ご自分でスクロールしたら止める）
   // 2026-11-16: 曲が 8 つになると、読み込みのあとに上のセクションが伸びて、位置が上にずれた
@@ -1484,8 +1703,10 @@ async function renderSong(runId, name) {
     ro.observe(box);
     const stop = () => { ro.disconnect(); ["wheel", "touchstart", "keydown", "mousedown"].forEach(e => window.removeEventListener(e, stop)); window._keepLatest = null; };
     ["wheel", "touchstart", "keydown", "mousedown"].forEach(e => window.addEventListener(e, stop, {passive: true}));
-    setTimeout(stop, 20000);
+    // ほかのタブを見ている間は高さの変化が届かないので、戻ってきたときに合わせ直す
+    const seen = () => { if (document.hidden) return; document.removeEventListener("visibilitychange", seen); if (window._keepLatest === stop) toLatest(); setTimeout(stop, 20000); };
     window._keepLatest = stop;
+    if (document.hidden) document.addEventListener("visibilitychange", seen); else setTimeout(stop, 20000);
   }
   for (let i = 0; i < vs.length; i++) {
     const {run: r, x} = vs[i];
@@ -1521,6 +1742,59 @@ function secLabel(r, x, i, no) {
   const kind = i === 0 ? "最初の曲" : isEdit(r) || CLAUDE_TESTS.has(r.id.slice(0, 15)) ? `${no}回目の修正${caseText(x)}` : `${no}回目（新しく作る画面から作成）`;
   return `${esc(madeAt(r))} ・ ${kind}`;
 }
+// できなかった案は、曲のセクションの中ではなく、案の順の位置（1 案目なら 2 案目の上、3 案目なら 2 案目の下）に、別のセクションで出す（2026-12-31 ユーザー指定）
+const caseFails = r => ((r.edit || {}).case_fails || (r.settings || {}).case_fails || []).map(t => { const m = String(t).match(/^(\d+)案目: ([\s\S]*)$/); return m ? {no: +m[1], why: m[2]} : null; }).filter(Boolean);
+// 前の版の長い失敗の文（条件と内訳つき）を、今の版と同じ、原因 1 つの 1 行にする（2027-01-01 ユーザー「新しい版に反映できないの？」）。保存してある記録は変えない
+function shortFail(text) {
+  const t = String(text || "").replace(/GPU の/g, "GPUの").replace(/([^\s・:：（]+)の楽譜を \d+ 通り書かせましたが、1 つも使えませんでした。\n探していた楽譜: [^\n]*((?:\n・\d+ 通り: [^\n]*)+)/g, (_, ja, list) => {
+    const top = [...list.matchAll(/・(\d+) 通り: ([^\n]*)/g)].sort((a, b) => b[1] - a[1])[0][2], k = top.replace(/（.*$/, "");
+    const key = (text.match(/キーが ([^\s、\n]*(?:マイナー|メジャー))/) || [])[1], note = top.match(/音符 ([\d.]+)(?:〜([\d.]+))? 個/);
+    if (/^(早口|ゆったり)にならない/.test(k)) return `${ja}が${k.slice(0, k.indexOf("に"))}になりませんでした` + (!/^早口/.test(k) ? "" : /小節が多すぎて/.test(top) ? "（小節の数が多すぎました）" : note ? `（音符が 1 秒に ${note[2] || note[1]} 個で、5.4 個以上必要です）` : "");
+    if (/^キーが/.test(k)) return `${ja}のメロディーのキーが、${key || "指定どおり"}になりませんでした`;
+    if (/^歌の高さが/.test(k)) return `${ja}の歌の高さが、参考曲と合いませんでした`;
+    return `${ja}の楽譜が途中で止まりました（${k}）`;
+  }).replace(/(キーが [^\n]*?) と判定された（指定 ([^）\n]*)）/g, "$1 になりました（指定は $2 です）");
+  // 続けて同じ理由の回は 1 行にまとめる（yue2_job.reasons_text と同じ）
+  const out = [];
+  for (const l of t.split("\n")) {
+    const m = l.match(/^・(\d+)(?:〜(\d+))?回目: (.*)$/), q = out[out.length - 1], bare = x => x.replace(/[\d.]+/g, "");
+    if (m && q && q.m && bare(q.m[3]) === bare(m[3])) q.l = `・${q.m[1]}〜${m[2] || m[1]}回目: ${q.m[3] = m[3]}`;
+    else out.push({l, m});
+  }
+  // 前の版の「※1案目は「理由」で〜、棄却しました」は、今の書き方に直す
+  return out.map(x => x.l).join("\n").replace(/^※(\d+)案目は「(.*)」で(?:曲を作れなかったため|条件を満たせなかったため)、棄却しました$/gm, (_, no, why) => rejectText(no, why));
+}
+const REJECT_TE = {"足りなくなりました": "足りず", "なりませんでした": "ならず", "合いませんでした": "合わず", "終わりませんでした": "終わらず", "ありませんでした": "なく", "いませんでした": "おらず",
+  "書けませんでした": "書けず", "できませんでした": "できず", "なりました": "なり", "止まりました": "止まり", "出ました": "出て"};   // 理由の文の終わり → 後ろに続く形
+function rejectText(no, why) {
+  why = shortFail(why);
+  if (/^ほかの案で.*作りませんでした$/.test(why)) return `※${no}案目は、${why}`;   // 先の案の失敗で、始めなかった案
+  const end = /エラー|止まった|止まりました|メモリ|読めない|足りず/.test(why) ? "曲を作れなかったため" : "条件を満たせなかったため";
+  if (why.includes("\n")) return `※${no}案目は、次の理由で${end}、棄却しました\n${why}`;
+  // 理由が 1 つなら、普通の 1 文にする（server.py の reject_text と同じ。2027-01-01 ユーザー「「」の中に・があるのもおかしい」）
+  let m = why.match(/^・(\d+)〜(\d+)回目: (.*)$/), each = "";
+  if (m && m[1] === "1") { each = `${m[2]}/${m[2]}回とも`; why = m[3]; } else why = why.replace(/^・?\d+回目: /, "");
+  m = why.match(new RegExp(`^([^。]*?)(${Object.keys(REJECT_TE).join("|")})(（.*）)?$`));
+  return m ? `※${no}案目は、${each}${m[1]}${REJECT_TE[m[2]]}${m[3] || ""}、${end}、棄却しました` : `※${no}案目は、${each}${end}、棄却しました（理由: ${why}）`;
+}
+const rejectHtml = (r, f) => `<section class="song-sec later reject-sec" data-run="${esc(r.id)}" data-no="${f.no}"><div class="field-err keep-lines">${esc(rejectText(f.no, f.why))}</div></section>`;
+function withRejects(vs, html) {
+  return vs.map((v, i) => {
+    const fs = caseFails(v.run), first = !i || vs[i - 1].run !== v.run, last = i + 1 === vs.length || vs[i + 1].run !== v.run;
+    if (!fs.length || !isEdit(v.run) && v.run.songs[0] !== v.x) return html[i];
+    const no = u => (u.x.meta || {}).case || 0, from = first ? 0 : no(vs[i - 1]);
+    const pick = (a, b) => fs.filter(f => f.no > a && f.no < b).sort((p, q) => p.no - q.no).map(f => rejectHtml(v.run, f)).join("");
+    return pick(from, no(v) || Infinity) + html[i] + (last && no(v) ? pick(no(v), Infinity) : "");
+  }).join("");
+}
+// 前の版で「途中で止まりました」とだけ残っている案は、残してある記録から理由を出す
+function fillReasons() {
+  document.querySelectorAll(".reject-sec").forEach(async el => {
+    const r = runs.find(q => q.id === el.dataset.run), f = r && caseFails(r).find(q => q.no === +el.dataset.no);
+    if (!f || !/^途中で止まりました$/.test(f.why.trim())) return;
+    try { const j = await (await fetch(`/case_reason?run=${encodeURIComponent(r.id)}&case=${f.no}`)).json(); if (j.reason) el.firstChild.textContent = rejectText(f.no, j.reason); } catch (e) {}
+  });
+}
 function sectionHtml(r, x, i, latest, no = i) {
   const f = r.settings.form || {}, t = r.settings.timing || {};
   const meta = x.meta || {};
@@ -1529,7 +1803,6 @@ function sectionHtml(r, x, i, latest, no = i) {
   const edit = r.edit || {};
   return `<section class="song-sec${i ? " later" : ""}" id="sec-${i}">
     <div class="sec-label">${secLabel(r, x, i, no)}</div>
-    ${(edit.case_fails || []).length && r.songs[0] === x ? `<div class="field-err keep-lines" style="text-align:center">できなかった案:\n${esc(edit.case_fails.join("\n"))}</div>` : ""}
     <div class="run-head">${esc(songTitle(r, x))}</div>
     <div class="cond-box"><div class="cond-inner">
     <div class="run-cond spec"><span>指定:</span><div>
@@ -1541,48 +1814,50 @@ function sectionHtml(r, x, i, latest, no = i) {
       ${bgm ? `<div class="run-cond">作り直し方: ${meta.keep_sec ? `${fmtTime(meta.keep_sec)} から先だけを作り直し（それより前は元の曲の音のまま）` : "曲全体を作り直し"}</div>` : ""}
       ${meta.spliced === true || meta.spliced === false ? `<div class="run-cond">作り直し方: ${meta.spliced ? "変えた部分だけを元の曲に差し替え" : "曲全体を作り直し"}</div>` : ""}` : ""}
     </div></div>
+    <button type="button" class="cond-more" hidden>すべて表示</button>
+    <div class="panel mt"><div class="song-ctrl" id="ctrl-${i}" style="margin-top:0"></div></div>
+    <div class="judge-box">
     <div class="run-cond judge-line">${bgm ? `楽譜: ${esc(judged(x))} / 長さ ${fmtTime(meta.length || 0)}` : `判定: ${esc(judged(x) || "—")}${accMark(x, i)}${keyAgain(r, x)}`}</div>
     <div class="field-err key-err" hidden></div>
     ${lyrics ? `<div class="run-cond speed-line" id="spd-${i}">${speedText(null, meta)}</div>` : ""}
-    <button type="button" class="cond-more" hidden>すべて表示</button>
-    <div class="panel mt"><div class="song-ctrl" id="ctrl-${i}" style="margin-top:0"></div></div>
+    </div>
     ${lyrics ? `<div class="panel"><h2>歌詞${lyricsBy(f, r.settings.writer)}</h2>
       <div class="lyrics" id="lyr-${i}"></div><div class="hint" id="note-${i}"></div></div>` : ""}
-    ${canEdit ? `<div class="panel">
-      <h2 id="chatTitle">この曲を ${esc(aiName)} と相談して直す</h2>
+    ${canEdit ? `<div class="panel" id="chatPanel~${i}" data-c="chatPanel">
+      <h2 id="chatTitle~${i}" data-c="chatTitle">この曲を ${esc(aiName)} と相談して直す</h2>
       <!-- 参考曲は「文章で直す」「選んで直す」の両方に効く（2026-12-03 ユーザー） -->
       <div class="ref-row" style="margin-bottom:1rem${bgm ? ";display:none" : ""}">
         <span class="hint" style="margin:0">参考曲</span>
-        <label class="btn-sub" for="chatRefFile" id="chatRefPick">ファイルを選ぶ</label>
-        <input type="file" id="chatRefFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
-        <span id="chatRefName" class="ref-name"></span>
-        <button type="button" class="btn-sub" id="chatRefClear" hidden>取り消す</button>
+        <label class="btn-sub" for="chatRefFile~${i}" id="chatRefPick~${i}" data-c="chatRefPick">ファイルを選ぶ</label>
+        <input type="file" id="chatRefFile~${i}" data-c="chatRefFile" accept=".wav,.mp3,.flac,.m4a,.ogg,.mp4" hidden>
+        <span id="chatRefName~${i}" data-c="chatRefName" class="ref-name"></span>
+        <button type="button" class="btn-sub" id="chatRefClear~${i}" data-c="chatRefClear" hidden>取り消す</button>
       </div>
-      <div class="ref-part" id="chatRefPart" hidden style="margin-bottom:1rem"></div>
-      <div class="field-err" id="chatRefErr" hidden style="margin-bottom:1rem"></div>
+      <div class="ref-part" id="chatRefPart~${i}" data-c="chatRefPart" hidden style="margin-bottom:1rem"></div>
+      <div class="field-err" id="chatRefErr~${i}" data-c="chatRefErr" hidden style="margin-bottom:1rem"></div>
       <div class="ref-row" style="margin-bottom:1rem"><span class="hint" style="margin:0">作る曲の案数（最大10案まで）</span>
-        <input type="number" id="editN" min="1" max="10" value="${editCount()}" style="width:8rem" aria-label="作り直す曲の案数"></div>
+        <input type="number" id="editN~${i}" data-c="editN" min="1" max="10" value="${editCount()}" style="width:8rem" aria-label="作り直す曲の案数"></div>
       <div class="tabs"${bgm ? ' style="display:none"' : ""}><button type="button" class="tab on" data-tab="chat">文章で直す</button><button type="button" class="tab" data-tab="manual">選んで直す</button></div>
-      <div id="tabManual" hidden>
+      <div id="tabManual~${i}" data-c="tabManual" hidden>
         <div class="mgroup"><div class="mhead">どこの<button type="button" class="btn-sub" data-clear="mWhere">すべてのチェックを外す</button></div>
-          <div class="mopts" id="mWhere"><span class="hint">読み込んでいます…</span></div>
-          <div class="mother"><label><input type="checkbox" id="mWhereOther"> その他</label><input type="text" id="mWhereText" placeholder="2番のサビの後半"></div></div>
+          <div class="mopts" id="mWhere~${i}" data-c="mWhere"><span class="hint">読み込んでいます…</span></div>
+          <div class="mother"><label><input type="checkbox" id="mWhereOther~${i}" data-c="mWhereOther"> その他</label><input type="text" id="mWhereText~${i}" data-c="mWhereText" placeholder="2番のサビの後半"></div></div>
         <div class="mgroup"><div class="mhead">何を</div>
-          <div class="mopts" id="mWhat">ボーカル</div></div>
+          <div class="mopts" id="mWhat~${i}" data-c="mWhat">ボーカル</div></div>
         <div class="mgroup"><div class="mhead">どうする<button type="button" class="btn-sub" data-clear="mHow">すべてのチェックを外す</button></div>
-          <div class="mopts" id="mHow"><label><input type="checkbox" value="up" checked> 高くする</label><label><input type="checkbox" value="down"> 低くする</label><label><input type="checkbox" value="change" checked> メロディーを変える</label></div></div>
-        <div class="mmsg" id="mMsg"></div>
-        <button class="btn-sub" id="mSend" type="button">この内容で作り直す</button>
+          <div class="mopts" id="mHow~${i}" data-c="mHow"><label><input type="checkbox" value="up" checked> 高くする</label><label><input type="checkbox" value="down"> 低くする</label><label><input type="checkbox" value="change" checked> メロディーを変える</label></div></div>
+        <div class="mmsg" id="mMsg~${i}" data-c="mMsg"></div>
+        <button class="btn-sub" id="mSend~${i}" data-c="mSend" type="button">この内容で作り直す</button>
         <div class="hint">選んだ区切りのボーカルのメロディーを、YuE2 に新しく書き直させます。「高くする」「低くする」は、今より高め・低めの位置で書き直させます（反対の内容なので、どちらか一方だけ選べます。最初は「高くする」に付いています。「すべてにチェックする」でも「高くする」に付きます）。高さの指定がなければ、参考曲の高さ（参考曲がない曲は今の高さ）に合わせます。同じメロディーだった区切り（1番と2番のAメロなど）を一緒に選ぶと、同じ新しいメロディーにそろえます。ほかの部分はそのまま残し、変えた部分だけを元の曲に差し替えます（目安: 約5〜10分）。条件に合うメロディーが書けなかったときは、曲にせずにお知らせします。</div>
       </div>
-      <div id="tabChat">
-      <div class="chat" id="chat"></div>
+      <div id="tabChat~${i}" data-c="tabChat">
+      <div class="chat" id="chat~${i}" data-c="chat"></div>
       <div class="chat-row">
-        <textarea id="chatIn" rows="2" placeholder="${bgm ? "1:03以降のハープを控えめにして" : "2番のサビの歌詞をもっと勢いのある感じにして"}"></textarea>
-        <button class="btn-sub" id="chatSend" type="button">送る</button>
+        <textarea id="chatIn~${i}" data-c="chatIn" rows="2" placeholder="${bgm ? "1:03以降のハープを控えめにして" : "2番のサビの歌詞をもっと勢いのある感じにして"}"></textarea>
+        <button class="btn-sub" id="chatSend~${i}" data-c="chatSend" type="button">送る</button>
       </div>
-      <div class="field-err" id="chatErr" hidden></div>
-      <div class="hint">${bgm ? `楽器・弾き方・雰囲気、速さ、キー、メロディ、タイトルを相談できます。${meta.tokens ? "「1:03から先だけ」のように、途中から最後までを作り直すこともできます（それより前は元の音のまま残ります）。" : "この曲は、途中から作り直すためのデータを残す前に作ったので、作り直しは曲全体になります。"}楽器を1つだけ変えることはできず、作り直した所はほかの楽器の弾き方も変わります。直した曲は、この画面の一番下に足します（この曲はそのまま残ります）。Enter で改行、⌘+Enter で送信。` : `メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。<span class="aiName">${esc(aiName)}</span> が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、<span class="aiName">${esc(aiName)}</span> がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で改行、⌘+Enter で送信。`}</div>
+      <div class="field-err" id="chatErr~${i}" data-c="chatErr" hidden></div>
+      <div class="hint">${bgm ? `楽器・弾き方・雰囲気、速さ、キー、メロディ、タイトルを相談できます。${meta.tokens ? "「1:03から先だけ」のように、途中から最後までを作り直すこともできます（それより前は元の音のまま残ります）。" : "この曲は、途中から作り直すためのデータを残す前に作ったので、作り直しは曲全体になります。"}楽器を1つだけ変えることはできず、作り直した所はほかの楽器の弾き方も変わります。直した曲は、この画面の一番下に足します（この曲はそのまま残ります）。Enter で送信、Shift+Enter で改行。` : `メロディの書き直し・上げ下げ（サビ・Aメロなど、何番かも指定できます）、キー、テンポ、楽器や声、歌詞、タイトルを相談できます。<span class="aiName">${esc(aiName)}</span> が直し方を提案し、「この内容で作り直す」を押すと作り直します（目安: 約3〜5分）。参考曲を選ぶと、<span class="aiName">${esc(aiName)}</span> がその分析を見て相談に乗り、作り直すときは歌の音域を参考曲と比べます（初めての参考曲は、分析に数分かかります）。一部分だけの修正なら、変えた部分だけを元の曲に差し替えます。直した曲は、この画面の一番下に足します（この曲は上書きせず、そのまま残ります）。タイトルだけの変更なら、作り直さずにすぐ変えます。Enter で送信、Shift+Enter で改行。`}</div>
       </div>
     </div>` : ""}
     ${!canEdit && meta.case && meta.abc && meta.style && meta.lyrics ? `<div style="margin-top:2rem"><button type="button" class="btn-sub pick-case">この案を相談して直す</button><div class="field-err" hidden></div></div>` : ""}
@@ -1593,12 +1868,12 @@ function sectionHtml(r, x, i, latest, no = i) {
     <div style="text-align:right;margin-top:2rem"><button class="btn-sub del-sec" type="button">このセクションを削除</button></div>
   </section>`;
 }
-// 「指定:〜判定:」が合わせて 5 行（画面での折り返しも数える）を超えるときは、5 行だけ見せて「すべて表示」で開く。
-// 「判定」と「歌の速さ」の行はいつも見せる（たたむと、判定と「!」が隠れていた。2026-12-25）。たたむのは「指定」「修正の指示」だけで、判定と合わせて 5 行にする
-function setupCondFold(box, btn, judge, speed) {
+// 「指定」「修正の指示」「作り直し方」は、上から順に 5 行（画面での折り返しも数える）だけ見せ、入り切らない行は「すべて表示」で開く。
+// 「判定」と「歌の速さ」は、プレーヤーと歌詞の間（.judge-box）にいつも出す（2027-01-01 ユーザー指定）
+function setupCondFold(box, btn) {
   if (!box || !btn) return;
   box.classList.remove("folded"); box.style.maxHeight = "";
-  const max = Math.max(1, 5 - [judge, speed].reduce((n, e) => n + (e ? Math.max(1, Math.round(e.getBoundingClientRect().height / parseFloat(getComputedStyle(e).lineHeight))) : 0), 0));
+  const max = 5;
   // 画面に出ている文字の行を、上から 1 行ずつ数える（折り返しも 1 行。空の行も数える）
   const range = document.createRange();
   range.selectNodeContents(box);
@@ -1687,7 +1962,8 @@ function measureLatency() {
   } catch (e) {}
 }
 const aligning = new Set();   // 調べている最中の曲（同じ曲を二重に調べない）
-const TIMING_OK = "ctc26";   // これと違う方法で調べた時間（古い方法）は、開いたときに自動で調べ直す（ctc19: 2026-11-17 サビが光らない問題を直した）
+const ALIGN_WAIT = "歌っている位置を、より正確に合わせ直しています…（数分）";
+const TIMING_OK = "ctc27";   // これと違う方法で調べた時間（古い方法）は、開いたときに自動で調べ直す（ctc19: 2026-11-17 サビが光らない問題を直した）
 // 画面が古くなったら（サーバー側で画面やり方が新しくなったら）、再生していないときに自動で読み込み直す
 (() => {
   let first = null;
@@ -1740,7 +2016,7 @@ function flowHtml(r, x) {
   if (isBgm(r)) { what.lyrics = ["歌詞の欄。区切りの見出しだけで、歌う言葉はない", "アプリが、楽譜の区切りと同じ見出しを並べたもの"]; what.abc = ["楽譜（ABC 形式）全体。YuE2 はこの楽譜をもとに音にする", "YuE2 が書いた楽譜の中から、歌のパートが空のものをアプリが選んだもの（音符は書き換えていない）"]; }
   const order = ["style", "lyrics", "abc_head", "section_keys", "speed_plan", "abc", "cot", "seed"].filter(k => k in inp);
   const items = order.map(k => `<div class="step"><h3><code>${k}</code>: ${esc(what[k][0])}</h3>
-    <div class="k">作成: ${esc(what[k][1])}</div><pre>${esc(k === "section_keys" ? Object.entries(inp[k]).map(([n, v]) => `${TAG_JA[n] || n}: ${v}`).join("\n") : k === "speed_plan" ? Object.entries(inp[k]).map(([n, v]) => `${TAG_JA[n] || n}: ${v === "fast" ? "早口" : "ゆったり"}`).join("\n") : String(inp[k]))}</pre>${k === "style" && !isEdit(r) ? ordersHtml(r) : ""}</div>`).join("");
+    <div class="k">作成: ${esc(what[k][1])}</div><pre>${esc(k === "section_keys" ? Object.entries(inp[k]).map(([n, v]) => `${partJa(n)}: ${v}`).join("\n") : k === "speed_plan" ? Object.entries(inp[k]).map(([n, v]) => `${partJa(n)}: ${v === "fast" ? "早口" : v === "none" ? "指定なし" : "ゆったり"}`).join("\n") : String(inp[k]))}</pre>${k === "style" && !isEdit(r) ? ordersHtml(r) : ""}</div>`).join("");
   return `<details class="flow"><summary>YuE2 への渡し方（${esc(w)} → YuE2）</summary>
     <div class="k" style="margin-top:1rem">YuE2 のプログラムの関数に、次の ${order.length} つの項目を引数として直接渡して実行しています。
     ${meta_note(x)}</div>
@@ -1758,6 +2034,8 @@ function lyricsBy(f, writer) {
   return name ? `（${name} が作成）` : "（AI が作成）";
 }
 // 歌詞の見出しを、画面に出すときだけ日本語にする（YuE2 に渡す歌詞は英語の見出しのままにする）
+// 「chorus:2」→「2番のサビ」
+const partJa = k => { const [n, no] = k.split(":"); return (no ? no + "番の" : "") + (TAG_JA[n] || n); };
 const TAG_JA = {"intro": "イントロ", "verse": "Aメロ", "pre-chorus": "Bメロ", "prechorus": "Bメロ", "chorus": "サビ",
                 "bridge": "Cメロ", "interlude": "間奏", "instrumental": "間奏", "outro": "アウトロ", "間奏": "間奏"};
 function tagNameJa(name) {
@@ -1792,23 +2070,26 @@ function renderLyrics(r, x, audio, box, note) {
   const again = () => { if (box.isConnected) { renderLyrics(r, x, audio, box, note); speedShow(+box.id.slice(4), x); } };   // 合わせ終わったら、その曲の歌詞だけ描き直す
   if (!m.lyric_timing) {
     plainLyrics(box, m.lyrics);
-    note.textContent = "歌っている位置を合わせています…（1〜2分ほどで、歌っている言葉が光るようになります）";
+    note.textContent = "歌っている位置を合わせています…（数分で、歌っている言葉が光るようになります）";
     alignLyrics(r, x, again, note);
     return;
   }
-  if (m.lyric_timing_method === "ctc25") {
-    // ctc25 → ctc26 は読みの分け方の直しだけ。分け方が変わる言葉がある曲だけ合わせ直し、ほかは今の時間のまま新しい方法の印を付ける
+  if (m.lyric_timing_method === "ctc25" || m.lyric_timing_method === "ctc26") {
+    // ctc26 → ctc27 は、1 つの行の言葉が何秒も離れて置かれる誤りの直し（歌う前から行の頭が光る など。2027-01-01）。行の中が 5 秒以上空いている曲だけ合わせ直す。
+    // ctc25 → ctc26 は読みの分け方の直し。分け方が変わる言葉がある曲だけ合わせ直す。どちらでもない曲は、今の時間のまま新しい方法の印を付ける
     note.textContent = "";
-    fetch("/timing_check", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lyrics: m.lyrics || ""})})
-      .then(r_ => r_.json()).then(async j => {
+    const apart = m.lyric_timing.some(l => { const u = l.units.filter(u => u.text.trim() && u.t != null); return u.some((v, k) => k && v.t - u[k - 1].t >= 5); });
+    (apart ? Promise.resolve({realign: true}) : m.lyric_timing_method === "ctc26" ? Promise.resolve({realign: false})
+      : fetch("/timing_check", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({lyrics: m.lyrics || ""})}).then(r_ => r_.json()))
+      .then(async j => {
         if (j.realign) {
-          if (note.isConnected) note.textContent = "歌っている位置を、より正確に合わせ直しています…（1〜2分）";
+          if (note.isConnected) note.textContent = ALIGN_WAIT;
           alignLyrics(r, x, again, note);
         } else { m.lyric_timing_method = TIMING_OK; await dbPutRun(r); }
       }).catch(() => {});
   } else if (m.lyric_timing_method !== TIMING_OK) {
     // 古い方法の時間でも、合わせ直している間はそれで光らせ続ける（何も光らないと壊れたように見えるため）
-    note.textContent = "歌っている位置を、より正確に合わせ直しています…（1〜2分）";
+    note.textContent = ALIGN_WAIT;
     alignLyrics(r, x, again, note);
   } else {
     note.textContent = "";
@@ -1862,7 +2143,6 @@ function renderLyrics(r, x, audio, box, note) {
 async function alignLyrics(r, x, onDone, note) {
   const key = `${r.id}/${x.name}`;
   if (aligning.has(key)) return;
-  if (gpu === "kaggle") { if (note && note.isConnected) note.textContent = "歌詞の時間合わせは Modal で動くため、設定で Kaggle を選んでいる間は行いません。"; return; }
   aligning.add(key);
   try {
     const blob = await dbGetAudio(key);
@@ -1887,36 +2167,40 @@ async function alignLyrics(r, x, onDone, note) {
 const EDIT_N_KEY = "music-gen:edit-n";
 function editCount() { let v = 1; try { v = +localStorage.getItem(EDIT_N_KEY) || 1; } catch (e) {} return Math.min(10, Math.max(1, Math.round(v))); }
 // ---------- Claude との相談（曲ごとの会話は、曲と一緒にブラウザに保存する） ----------
-let chatBusy = false;
-let chatShown = null;   // 今画面に出している会話の曲（状態を受け取ったあとに、失敗の理由を出し直すため）
+let chatBusy = false, chatBusyX = null;   // chatBusyX: 返事を待っている曲
+const chatAt = new Map();   // 相談の欄を出している曲 → セクションの番号
+let chatPanels = [];        // 相談の欄を出している曲の一覧 [{r, x}]
+const inPanel = x => id => document.getElementById(`${id}~${chatAt.get(x)}`);   // その曲の相談の欄の中の部品
+function renderChats() { if (view === "song") for (const p of chatPanels) renderChat(p.r, p.x); }
 function renderChat(r, x) {
-  chatShown = {r, x};
+  const $ = inPanel(x);
   const box = $("chat");
   if (!box) return;
   const log = x.chat || [];
+  const was = {top: box.scrollTop, end: box.scrollHeight - box.scrollTop - box.clientHeight < 8, st: box._seen};
   box.innerHTML = log.length ? "" : '<div class="hint">どう直したいかを書いてください。</div>';
   log.forEach((m, i) => {
     // 作り直しを始めた印（前の版の「作り直しを始めました。…」も同じ扱い）。
     // 動いている間と、後ろに会話が続いているときは出さない。会話の一番最後に残っていて動いていなければ、曲ができなかった（成功なら、新しい曲の画面に移っている）
     if (m.role === "assistant" && (m.started || /^作り直しを始めました。できあがると/.test(m.text || ""))) {
       if (i !== log.length - 1 || status.running) return;
-      const why = status.kind === "edit" && status.phase === "失敗" && status.detail ? "\n" + status.detail : "";
+      const why = status.kind === "edit" && status.phase === "失敗" && status.detail ? "\n" + shortFail(status.detail) : "";
       const f = document.createElement("div");
       f.className = "msg ai"; f.textContent = status.kind === "edit" && status.cancelled ? EDIT_CANCELLED : "作り直しに失敗しました。曲はできていません。" + why;
       addRetry(f, r, x, log, i);
-      box.appendChild(f);
+      f._m = m; box.appendChild(f);
       return;
     }
     if (m.role === "assistant" && m.failed) {   // 失敗の理由・キャンセルの知らせ（作り直しの印を置き換えたもの）
       const f = document.createElement("div");
-      f.className = "msg ai"; f.textContent = m.text;
+      f.className = "msg ai"; f.textContent = shortFail(m.text);
       if (i === log.length - 1) addRetry(f, r, x, log, i);
-      box.appendChild(f);
+      f._m = m; box.appendChild(f);
       return;
     }
     const d = document.createElement("div");
-    d.className = "msg " + (m.role === "user" ? "user" : "ai");
-    let text = m.text, details = m.details, tail = "";
+    d.className = "msg " + (m.role === "user" ? "user" : "ai") + (isErrMsg(m) ? " err" : "");
+    let text = falseStart(m) ? "作り直しは始まっていませんでした。" : m.text, details = m.details, tail = "";
     // 分けて返す前に保存された返事は、最初の段落を会話の返事、【見出し】から後を修正の内容として分けて表示する
     if (m.role === "assistant" && !(details && details.length) && /\n\n/.test(text || "") && /【.+?】/.test(text || "")) {
       const parts = oldSplit(text);
@@ -1931,10 +2215,12 @@ function renderChat(r, x) {
       d.appendChild(n);
       if (m.cancelled) d.classList.add("cancelled");
     }
-    const canRun = m.role === "assistant" && m.ready && m.ops && m.ops.length && i === log.length - 1;
+    for (const t of (m.role === "assistant" && m.app_notes) || []) { const n = document.createElement("div"); n.className = "msg-warn"; n.textContent = "※" + t; d.appendChild(n); }
+    const canRun = m.role === "assistant" && m.ready && m.ops && m.ops.length && stillOpen(log, i);
     // 作り直せる返事（ボタンが出る返事）だけ、会話の返事のすぐ下に決まった一文を付ける（Claude には締めの文を書かせない）
     if (canRun) { const q = document.createElement("div"); q.className = "msg-ask"; q.textContent = "以下の内容で作り直しますか？"; d.appendChild(q); }
-    if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(markNew(details, chainBefore(r, x).concat(log.slice(0, i)))));
+    if (m.role === "assistant" && details && details.length) d.appendChild(detailBox(m.kept ? markKept(details, m.released, log.slice(0, i).some(isProposal)) : markNew(details, {own: log.slice(0, i), past: chainBefore(r, x), ops: m.ops})));
+    if (m.role === "assistant" && m.lyrics_view) d.appendChild(lyricsBox(m.lyrics_view));
     if (m.role === "assistant" && m.changed && m.changed.length) {
       // アプリの Claude がソースコードを直したとき: 変えたファイルと中身、取り消すボタン
       const det = document.createElement("details"); det.className = "src-change";
@@ -1945,12 +2231,33 @@ function renderChat(r, x) {
         b.onclick = () => revertSrc(r, x, m); d.appendChild(b);
       } else if (m.reverted) { const n = document.createElement("div"); n.className = "msg-note"; n.textContent = "このソースコードの変更は取り消しました"; d.appendChild(n); }
     }
+    // 書き換えの許可を聞く（アプリのプログラム・聴いた感想の記録）。答えは会話と一緒に保存する
+    const noted = t => { const n = document.createElement("div"); n.className = "msg-note"; n.textContent = t; d.appendChild(n); };
+    if (m.role === "assistant" && m.app_fix) {
+      if (m.fixAns) noted(m.fixAns === "yes" ? "プログラムの書き換え: 「はい」と答えました" : "プログラムの書き換え: 「いいえ」と答えました（書き換えていません）");
+      else d.appendChild(askBox(document.createElement("div"), "アプリのプログラムを書き換えてもいいですか？", m.app_fix, async yes => {
+        if (yes && chatBusy) throw new Error("今の返事が終わってから、もう一度「はい」を押してください");
+        if (yes && status.running) throw new Error("曲を作っている間は、プログラムを書き換えられません。終わってからもう一度「はい」を押してください");
+        if (yes && !aiWrite.enabled) throw new Error("設定の「AI による書き換え」が OFF です。ON にしてから、もう一度「はい」を押してください");
+        m.fixAns = yes ? "yes" : "no";
+        if (!yes) { await dbPutRun(r); renderChat(r, x); return; }
+        x.chat.push({role: "user", text: "はい、書き換えてもいいです。\n" + m.app_fix, pending: true, allow: true, sid: PAGE_SID});
+        await runChat(r, x);
+      }));
+    }
+    if (m.role === "assistant" && m.record) {
+      if (m.recAns) noted(m.recAns === "yes" ? "感想を記録しました: " + m.record : "感想は記録していません");
+      else d.appendChild(askBox(document.createElement("div"), "聴いた感想を、AI の記録に書き足してもいいですか？", m.record, async yes => {
+        if (yes) await awSend("/trials", "POST", {note: m.record, bgm: isBgm(r)});
+        m.recAns = yes ? "yes" : "no"; await dbPutRun(r); renderChat(r, x);
+      }));
+    }
     // 古い返事の締めの一文は、決まった一文を付けたときは重なるので出さない
     if (tail && !canRun) { const t = document.createElement("div"); t.className = "msg-tail"; t.textContent = tail; d.appendChild(t); }
+    if (m.role === "assistant" && m.writer) { const n = document.createElement("div"); n.className = "msg-note"; n.textContent = "答えた AI: " + m.writer; d.appendChild(n); }
     if (canRun) {
       const b = document.createElement("button");
       b.className = "btn-sub"; b.type = "button"; b.textContent = "この内容で作り直す";
-      b.disabled = !!status.running;
       b.onclick = () => requestEdit(r, x, m);
       d.appendChild(document.createElement("br"));
       // Modal の料金の見積もり（ボタンのすぐ上に出す。Modal を使わなくなったら、この行を消す）
@@ -1958,11 +2265,11 @@ function renderChat(r, x) {
         const n_ = editCount();
         fetch("/modal_cost_edit", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({gpu, bgm: isBgm(r), n_songs: n_, ops: m.ops, abc: (x.meta || {}).abc || ""})})
           .then(r_ => r_.json()).then(j_ => { if (j_.text) { if (gpu === "modal" && n_ === 1) m.modal_cost = j_.text; c.textContent = j_.text; } }).catch(() => {}); }
-      d.appendChild(b);
+      d.appendChild(b); idleBtn(b);
     }
-    box.appendChild(d);
+    d._m = m; box.appendChild(d);
   });
-  if (chatBusy) {
+  if (chatBusy && chatBusyX === x) {
     // 考え中の吹き出しの中に、キャンセルを小さく置く
     const w = document.createElement("div"); w.className = "msg ai wait-box";
     const t = document.createElement("span"); t.className = "wait-text"; t.textContent = `${aiName} が考えています…`;
@@ -1970,7 +2277,16 @@ function renderChat(r, x) {
     c.onclick = () => cancelChat(r, x);
     w.appendChild(t); w.appendChild(c); box.appendChild(w);
   }
-  box.scrollTop = box.scrollHeight;
+  chatScroll(box, log, was);
+}
+// 会話の欄の表示位置（2027-01-01）。返事が来ても動かさない（「考えています…」のあった所から、返事の頭が始まる）。
+// 一番下へ動かすのは、開いたとき・自分が送ったとき・一番下を見ていて返事以外の描き直しがあったときだけ
+function chatScroll(box, log, was) {
+  const shown = [...box.children].filter(e => e._m), users = shown.filter(e => e._m.role === "user").length, last = shown.filter(e => e._m.role === "assistant").pop();
+  const st = was.st, ai = last ? last._m : null;
+  box._seen = {users, ai};
+  const answered = st && ai && ai !== st.ai;
+  box.scrollTop = !st || users > st.users || was.end && !answered ? box.scrollHeight : was.top;
 }
 // 前の曲で相談した内容を、読むだけの形で出す（ボタンは出さない）。作り直しを始めた印は出さない
 function pastChat(box, x) {
@@ -1978,8 +2294,8 @@ function pastChat(box, x) {
   for (const m of x.chat || []) {
     if (m.started || !m.text || (m.role === "assistant" && /^作り直しを始めました。できあがると/.test(m.text))) continue;
     const d = document.createElement("div");
-    d.className = "msg " + (m.role === "user" ? "user" : "ai");
-    let text = m.text, details = m.details, tail = "";
+    d.className = "msg " + (m.role === "user" ? "user" : "ai") + (isErrMsg(m) ? " err" : "");
+    let text = m.failed ? shortFail(m.text) : m.text, details = m.details, tail = "";
     if (m.role === "assistant" && !(details && details.length) && /\n\n/.test(text) && /【.+?】/.test(text)) {
       const parts = oldSplit(text);
       if (parts) { text = parts.text; details = parts.details; tail = parts.tail; }
@@ -1998,33 +2314,48 @@ function chainBefore(r, x) {
   return out;
 }
 // 今回足した・変えた行の印（new）がない返事（印を付ける前の返事）は、ひとつ前の提案に同じ行があるかで決める
+const opsKey = ops => (ops || []).length ? JSON.stringify([...ops].map(o => JSON.stringify(Object.keys(o).sort().map(k => [k, typeof o[k] === "string" ? o[k].replace(/\s+/g, " ").trim() : o[k]]))).sort()) : "";
 function markNew(details, before) {
-  // ひとつ前の提案になかった行は、必ず「今回」にする（アプリの Claude の判断が「前と同じ」でも）。
-  // 2026-11-26: 「他のイントロ、他のAメロで」に、アプリの Claude が全部の行を「前と同じ」にして、何も色が付かなかった
-  const prev = [...before].reverse().find(c => c.role === "assistant" && c.details && c.details.length);
-  if (!prev) return details;
+  // 印は AI の判断（new）を使わず、ひとつ前の提案と中身を比べて決める（2026-12-31: AI の new は、同じやり直しでも付いたり付かなかったりした）。
+  // 前の提案がなければ、どの行にも付けない。同じ曲の会話の中に前の提案がなければ、前の版の提案と比べる（そのときは、済んだ直しを「今回削除」とは出さない）
+  const find = l => [...l].reverse().find(c => c.role === "assistant" && c.details && c.details.length);
+  const own = find(before.own), prev = own || find(before.past);
+  const plain = details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => Object.assign({}, it, {new: false}))}));
+  if (!prev || opsKey(prev.ops) && opsKey(prev.ops) === opsKey(before.ops)) return plain;   // 直す操作が前とまったく同じ = 同じ内容のやり直し
   // 言い回しが少し変わっただけの行は「前と同じ」とみなす（かっこの中の補足を除き、2 文字ずつの重なりが 5.5 割以上なら同じ）
   const norm = t => String(t || "").replace(/^[・\s]+/, "").replace(/（[^）]*）|\([^)]*\)/g, "").replace(/[\s、。・]/g, "");
   const grams = t => { const g = new Set(); for (let k = 0; k < t.length - 1; k++) g.add(t.slice(k, k + 2)); return g; };
   const sim = (a, b) => { if (a === b) return 1; if (a.length >= 6 && b.length >= 6 && (a.includes(b) || b.includes(a))) return 1;   // 1 行がもう 1 行に含まれていれば同じ
     const A = grams(a), B = grams(b); if (!A.size || !B.size) return 0;
     let n = 0; for (const x of A) if (B.has(x)) n++; return 2 * n / (A.size + B.size); };
-  const same = (a, b) => sim(a, b) >= 0.55;
+  // 数字や向き（高い／低い など）が変わった行は、文が似ていても「変わった」とみなす
+  const nums = t => [...new Set(t.match(/\d+(\.\d+)?/g) || [])].sort().join();
+  const PAIRS = [["高", "低"], ["上げ", "下げ"], ["早口", "ゆっ"], ["速く", "遅く"], ["増や", "減ら"], ["男", "女"], ["メジャー", "マイナー"], ["表拍", "裏拍"], ["入れ", "なく"]];
+  const clash = (a, b) => nums(a) && nums(b) && nums(a) !== nums(b) || PAIRS.some(([p, q]) => a.includes(p) && !a.includes(q) && b.includes(q) && !b.includes(p) || a.includes(q) && !a.includes(p) && b.includes(p) && !b.includes(q));
+  const same = (a, b) => a === b || sim(a, b) >= 0.55 && !clash(a, b);
   // 削除と出すのは、今回の提案のどの行とも言っていることが重ならない行だけ（2026-11-26: 「イントロだけを作り直し、楽器のメロディーとコードを新しく…」を、
   // 今回の「楽器のメロディーとコードを、今とは別のものに書き直します」と別の行とみなして削除と出した）
   const kept = (a, b) => sim(a, b) >= 0.3 || [...a.matchAll(/[ぁ-んァ-ヶ一-龠A-Za-z#0-9]{6,}/g)].some(m => b.includes(m[0].slice(0, 8)));
+  // 書き方（1 行にまとめる・区切りごとに分ける）が違っても、中身の言葉が前の提案（今回の提案）に全部入っていれば同じとみなす。
+  // 歌詞は、実際に使う歌詞（lyrics の操作）どうしで比べる（2027-01-01: 歌詞は一字も変わっていないのに「今回削除」と出ていた）
+  const words = l => new Set(l.flatMap(t => [...grams(t)]));
+  const lyr = ops => (ops || []).filter(o => o.type === "lyrics").map(o => norm(o.lyrics));
+  const all = (ds, ops) => ds.flatMap(g => (g.items || []).map(it => norm((g.title || "") + (it.section || "") + (it.text || it.after || "")))).concat(lyr(ops));
+  const oldW = words(all(prev.details, prev.ops)), curW = words(all(details, before.ops));
+  const has = (t, W) => { const g = [...grams(t)]; return g.length >= 4 && g.filter(k => W.has(k)).length / g.length >= 0.9; };
+  const numOk = (t, ds) => { const n = new Set((JSON.stringify(ds).match(/\d+(\.\d+)?/g) || [])); return (t.match(/\d+(\.\d+)?/g) || []).every(q => n.has(q)); };
   const olds = prev.details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
   const curs = details.flatMap(g => (g.items || []).map(it => norm(it.text || it.after)));
   const out = details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => {
     const t = norm(it.text || it.after);
-    return Object.assign({}, it, {new: it.new === true || !olds.some(o => same(o, t))});
+    return Object.assign({}, it, {new: !!t && !olds.some(o => same(o, t)) && !(has(t, oldW) && numOk(t, prev.details))});
   })}));
   // 前の提案にあって今回の提案にない行は「今回削除」として、同じ見出しの下（なければ見出しごと）に出す
   // 削除した行は、同じ区切り（1番のAメロ など）の行のすぐ下に入れる（区切りの名前は重ねて出さない）
   const secOf = items => { let cur = ""; return items.map(it => (cur = it.section || cur)); };
-  for (const g of prev.details) {
+  if (own) for (const g of prev.details) {
     const ps = secOf(g.items || []);
-    const gone = (g.items || []).map((it, k) => [it, ps[k]]).filter(([it]) => { const t = norm(it.text || it.after); return t && !curs.some(c => kept(t, c)); });
+    const gone = (g.items || []).map((it, k) => [it, ps[k]]).filter(([it]) => { const t = norm(it.text || it.after); return t && !curs.some(c => kept(t, c)) && !has(t, curW); });
     if (!gone.length) continue;
     let tg = out.find(x => x.title === g.title);
     if (!tg) { tg = {title: g.title, items: []}; out.push(tg); }
@@ -2037,6 +2368,24 @@ function markNew(details, before) {
     }
   }
   return out;
+}
+// アプリが条件を持っている提案（app/conditions.py）の印: 今回足した行は緑、ユーザーの発言で外した行は赤（根拠の発言も出す）
+function markKept(details, released, had) {
+  const out = details.map(g => Object.assign({}, g, {items: (g.items || []).map(it => Object.assign({}, it, {new: had && !!it.new}))}));
+  for (const k of released || []) {
+    let g = out.find(q => q.title === k.title);
+    if (!g) { g = {title: k.title, items: []}; out.push(g); }
+    g.items.push({section: k.section || "", text: k.text, removed: true, quote: k.quote});
+  }
+  return out;
+}
+// 歌詞の全文（2027-01-01 ユーザー「全文見せろって言ったら見せろよ」）。行の数・音の数・韻・英語の割合は、AI ではなくアプリが数えた数
+function lyricsBox(v) {
+  const box = document.createElement("div");
+  box.className = "detail lyric-view";
+  box.innerHTML = `<div class="detail-label">${esc(v.title)}</div><div class="detail-legend">${v.changed ? "緑の行は、前の歌詞から変わった行です。" : ""}音の数・韻・英語の割合は、アプリが数えた数です（韻は行末だけ。日本語と英語の間の韻は数えていません）。</div>` +
+    v.parts.map(p => `<h4>${esc(p.ja)}</h4><div class="dsec">${esc(p.info)}</div>` + p.lines.map(l => `<div class="ditem${l.new ? " new" : ""}">${esc(l.text)}</div>`).join("")).join("");
+  return box;
 }
 function detailBox(details) {
   const box = document.createElement("div");
@@ -2052,19 +2401,33 @@ function detailBox(details) {
       (it.section ? `<div class="dsec">${esc(jaTags(tagJa(it.section)))}</div>` : "") +
       (!it.before && !it.after && !it.text ? "" : it.before || it.after
         ? `<div class="${cls(it)}">${tag(it)}<span class="del-text"><span class="before">${esc(jaTags(it.before) || "（なし）")}</span><span class="arrow">→</span><span class="after">${esc(jaTags(it.after) || "（なし）")}</span></span></div>`
-        : `<div class="${cls(it)}">${tag(it)}<span class="del-text">・${esc(jaTags(String(it.text || "").replace(/^[・\s]+/, "")))}</span></div>`)).join("")).join("");
+        : `<div class="${cls(it)}">${tag(it)}<span class="del-text">・${esc(jaTags(String(it.text || "").replace(/^[・\s]+/, "")))}</span>${it.quote ? `<div class="dsec">外した根拠（ご発言）:「${esc(it.quote)}」</div>` : ""}</div>`)).join("")).join("");
   return box;
 }
 // 失敗の表示に「もう一度作り直す」ボタンを付ける。直前に作り直しを頼んだ提案の内容のまま、もう一度作り直す
+// 提案ではない返事: 誤りの知らせ・作り直しの印・失敗の知らせ・「作り直しを始めます。」だけで始まらなかった返事（前の版）。
+// 2026-12-28: AI の混雑の誤りを挟んで「早くしろ」と送ると、誤りの知らせを「直前の提案」と取り違え、「作り直しを始めます。」と出るだけで始まらなかった
+const isErrMsg = m => m.role === "assistant" && /^（エラー）/.test(m.text || "");
+// 「作り直しています」「お待ちください」のように、作っている最中だと言うだけの返事（提案も説明もない短いもの）
+const saysMaking = m => m.role === "assistant" && !m.making && !(m.ops || []).length && (m.text || "").length <= 60 && !/(いません|いない|ません)/.test(m.text)
+  && /(作り直し|作成|生成|作曲|制作)(を|し|て|中)*(始めま|開始し|います|おります|いる|中です)|作って(います|おります)|お待ちください/.test(m.text);
+const notReply = m => m.role === "assistant" && (isErrMsg(m) || m.started || m.failed || m.fitted || /^作り直しを始めま/.test(m.text || "") && !(m.ops || []).length || saysMaking(m));
+const isProposal = m => !!m && m.role === "assistant" && !!m.ready && !!(m.ops || []).length;
+// i 番目の提案の後ろに、誤りの知らせと、それで返事のなかった発言しかないか（まだ「この内容で作り直す」を押せるか）
+const falseStart = m => notReply(m) && !isErrMsg(m) && !m.started && !m.failed && !m.fitted;   // 始まっていないのに「始めます」「作っています」と言った返事
+function stillOpen(log, i) {
+  const rest = log.slice(i + 1);
+  return rest.every((m, k) => m.role === "assistant" ? notReply(m) && !m.started && !m.failed
+    : m.cancelled || (!m.pending && !m.queued && notReply(rest.slice(k + 1).find(c => c.role === "assistant") || {})));
+}
 function addRetry(el, r, x, log, i) {
   const prev = log.slice(0, i).reverse().find(c => c.role === "assistant" && c.ready && c.ops && c.ops.length);
   if (!prev) return;
   const b = document.createElement("button");
   b.className = "btn-sub"; b.type = "button"; b.textContent = "もう一度作り直す";
-  b.disabled = !!status.running;
   b.onclick = () => requestEdit(r, x, prev);
   el.appendChild(document.createElement("br"));
-  el.appendChild(b);
+  el.appendChild(b); idleBtn(b);
 }
 // 古い返事（1 つの文章）を、会話の返事と修正の内容に分ける。分けられなければ null
 function oldSplit(text) {
@@ -2106,6 +2469,7 @@ function chainRef(r, x) {
   return ref;
 }
 function setupChatRef(r, x) {
+  const $ = inPanel(x), editErr = (m, w) => editErrAt(x, m, w);
   const show = () => {
     const ref = chainRef(r, x);
     $("chatRefName").textContent = ref ? ref.name : "";
@@ -2138,15 +2502,17 @@ function setupChatRef(r, x) {
 }
 
 // 作り直しを始められなかった理由は、ポップアップではなく、その場所に赤字で出す（2026-12-04 ユーザー「エラーはその箇所に直接」）
-function editErr(msg, where) {
+function editErrAt(x, msg, where) {
+  const $ = inPanel(x);
   for (const id of ["chatErr", "chatRefErr"]) { const el = $(id); if (el) { el.textContent = ""; el.hidden = true; } }
   if (!msg) return;
   const id = where || "chatErr";
   const el = $(id); if (el) { el.textContent = msg; el.hidden = false; el.scrollIntoView({behavior: "smooth", block: "center"}); }
-  const mm = $("mMsg"); if (mm && !$("tabManual").hidden) mm.textContent = msg;   // 「選んで直す」を開いているときは、そちらの欄にも出す
+  const mm = $("mMsg"); if (mm && $("tabManual") && !$("tabManual").hidden) mm.textContent = msg;   // 「選んで直す」を開いているときは、そちらの欄にも出す
 }
 
 async function sendChat(r, x) {
+  const $ = inPanel(x), editErr = (m, w) => editErrAt(x, m, w);
   const text = $("chatIn").value.trim();
   if (!text) return;
   editErr("");   // 新しく送ったら、前の誤りの表示は消す
@@ -2165,7 +2531,7 @@ let chatCtl = null, chatId = null;
 const PAGE_SID = Math.random().toString(36).slice(2);   // この画面を開いている間の印（リロードすると変わる）
 function cancelChat(r, x) {
   // 考え中の返事を止める。送った文は残し「キャンセルしました」と出す（Claude には渡らない）。送信待ちの文は、そのあと送る
-  if (!chatBusy) return;
+  if (!chatBusy || chatBusyX !== x) return;
   (x.chat || []).forEach(m => { if (m.pending) { m.pending = false; m.cancelled = true; } });
   if (chatId) fetch("/chat_cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({chat_id: chatId})}).catch(() => {});
   if (chatCtl) chatCtl.abort();
@@ -2181,11 +2547,38 @@ async function revertSrc(r, x, m) {
   } catch (e) { x.chat.push({role: "assistant", text: "（ソースコードの変更を取り消せませんでした）" + e.message}); await dbPutRun(r); renderChat(r, x); }
 }
 
+// 「早く作れ」「その方向で作って」「OK」のように、始めろという言葉だけの発言か（ほかの頼みが混ざっていれば false）
+const MAKE = /作れ|作って|作りなお|作り直|つくれ|つくって|始めろ|始めて|はじめて|進めて|早くしろ|さっさとしろ|やれ|やって|よろしく|お願い|頼む|ok|はい|それでいい|いいよ/i;
+const asksState = t => /(作って(い)?(る|ます)|作り直して(い)?(る|ます)|最中|(作成|作曲|生成)中|始まっ(て|た)|できた|でき(て|そう))[^。、]*[?？]?\s*$/.test(t.trim());   // 「今作ってるの？」のような、進み具合の質問
+const saysMake = t => MAKE.test(t) && !/[?？]\s*$|(かな|ですか|ますか|できる|の)\s*$/.test(t.trim());
+function onlyOrder(t) {
+  if (!saysMake(t)) return false;
+  const rest = t.replace(/作り直しを?|作りなおし|作り直せ|作り直して|作れ|作って|つくれ|つくって|始めろ|始めて|はじめて|進めて|早くしろ|さっさとしろ|やれ|やって|よろしく|お願いします|お願い|頼むわ?|頼む|ok|はい|それでいい|いいよ/gi, "")
+    .replace(/もう一回|もう一度|今すぐ|すぐに?|早く|はやく|さっさと|とっとと|じゃあ|では|さっきの|前の|今の|その|この|それ|これ|方向|方針|内容|提案|案|まま|通り|どおり|って|言ってる|言ってん|だろ|だから|んだ|から|カス|ボケ|ください|下さい|くれ|曲|を|で|の|に|い|と|よ|ね|な|し|て|は|いて|いい/g, "").replace(/[\s、。,.!！・「」…ー〜]/g, "");
+  return !rest;
+}
+// 決まっている条件（この曲の相談で出た提案）と、そのあとにユーザーが送った文。条件はアプリが残し、外すのはユーザーがそう言ったときだけ（app/conditions.py。2027-01-01）
+function settled(x, mine) {
+  const log = (x.chat || []).filter(m => !m.cancelled && !m.queued && !mine.includes(m)), ps = log.filter(isProposal);
+  let from = ps.length - 1;
+  while (from > 0 && !ps[from].kept) from--;   // 条件がそろっている提案まで戻る
+  const at = ps.length ? log.indexOf(ps[from]) : -1;
+  return {proposals: ps.slice(Math.max(0, from)).map(m => ({ops: m.ops, details: m.details || [], instructions: m.instructions || "", kept: !!m.kept})),
+    since: log.slice(at + 1).filter(m => m.role === "user").map(m => m.text || "")};
+}
 async function runChat(r, x) {
   // まだ返事をもらっていない文（pending）を 1 つにまとめて送る
   const mine = (x.chat || []).filter(m => m.pending);
   if (!mine.length) return;
   const text = mine.map(m => m.text).join("\n");
+  {
+    // 提案のすぐあとの「早く作れ」のような、始めろというだけの発言は、AI の返事を待たずにその提案で始める（2027-01-01: 返事に 2 分かかることがあった）
+    const log_ = (x.chat || []).filter(c => !mine.includes(c) && !c.queued && !c.cancelled), p_ = log_.reverse().find(c => c.role === "assistant" && !notReply(c));
+    if (isProposal(p_) && onlyOrder(text) && !status.running && !mine.some(m => m.allow)) {
+      mine.forEach(m => { m.pending = false; }); await dbPutRun(r); renderChat(r, x);
+      await requestEdit(r, x, p_); return;
+    }
+  }
   // 前に提案した内容（詳細の枠の中身）も会話として渡す（「OK」と返したとき、同じ内容で作り直せるように）
   const flat = d => (d || []).map(g => `【${g.title}】\n` + (g.items || []).map(it => (it.section ? it.section + "\n" : "") +
     (it.before || it.after ? `・${it.before} → ${it.after}` : `・${it.text}`)).join("\n")).join("\n");
@@ -2194,28 +2587,39 @@ async function runChat(r, x) {
   const chain = [];
   for (const v of lineage(r, x)) chain.push(...(v.x.chat || []));
   // 返事待ち・送信待ち・キャンセルした文は、これまでの会話に入れない
-  const history = chain.filter(m => !m.started && m.text && !m.pending && !m.queued && !m.cancelled)
-    .map(m => ({role: m.role, text: m.text + (m.details && m.details.length ? "\n" + flat(m.details) : "")}));
-  chatBusy = true; chatCtl = new AbortController(); chatId = Math.random().toString(36).slice(2);
+  const history = chain.filter(m => !m.started && !isErrMsg(m) && !(notReply(m) && !m.failed && !m.fitted) && m.text && !m.pending && !m.queued && !m.cancelled)
+    .map(m => ({role: m.role, text: m.text + (m.details && m.details.length ? "\n" + flat(m.details) : "") + (m.app_fix ? "\n【書き換えの提案】\n" + m.app_fix : "")}));
+  chatBusy = true; chatBusyX = x; chatCtl = new AbortController(); chatId = Math.random().toString(36).slice(2);
   renderChat(r, x);
   let goEdit = null, restartAfter = false;
   try {
     const resp = await fetch("/chat", {method: "POST", headers: {"Content-Type": "application/json"}, signal: chatCtl.signal,
-      body: JSON.stringify({meta: x.meta, history, message: text, chat_id: chatId, reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
+      body: JSON.stringify({meta: x.meta, history, message: text, chat_id: chatId, has_proposal: (x.chat || []).some(isProposal), ...settled(x, mine), reference_name: (chainRef(r, x) || {}).name || "", allow_write: mine.some(m => m.allow), reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
     const j = await resp.json();
     if (mine.some(m => m.cancelled)) throw new DOMException("cancel", "AbortError");
     if (!resp.ok) throw new Error(j.error || "返事を受け取れませんでした");
     mine.forEach(m => { m.pending = false; });
-    // 直前の提案への同意（「それでよろしく」など）なら、ボタンを押したときと同じく、直前の提案の内容のまま作り直しを始める
-    const prev = [...(x.chat || [])].filter(c => !mine.includes(c) && !c.queued).reverse().find(c => c.role === "assistant" && !c.started && !/^作り直しを始めました。できあがると/.test(c.text || ""));
+    // 「作れ」という命令・同意なら、聞き直さずに始める（2026-12-31 ユーザー「指示してんだからさっさと作れよ」）。
+    // 始める内容は、AI が今回そろえた内容（ops）。なければ、この曲の会話で最後に出した提案（間に別の返事や失敗の知らせを挟んでいてもよい）
     restartAfter = !!(j.restart || j.reload);
-    if (j.go && prev && prev.ready && prev.ops && prev.ops.length && !(j.changed && j.changed.length)) {
-      goEdit = Object.assign({}, prev, j.instructions_ja ? {instructions: j.instructions_ja} : {});   // 返事は requestEdit が「作り直しを始めました。…」を付ける
+    const last = [...(x.chat || [])].filter(c => !mine.includes(c) && !c.queued).reverse().find(isProposal);
+    const hasOps = (j.ops || []).length > 0,
+      before = [...(x.chat || [])].filter(c => !mine.includes(c) && !c.queued).reverse().find(c => c.role === "assistant" && !notReply(c)),
+      order = onlyOrder(text) && (/作|つく|始め|はじめ|しろ/.test(text) || !!last && before === last), free = !(j.changed || []).length && !mine.some(m => m.allow);
+    const start = free && (hasOps ? j.ready !== false && (order || j.go && saysMake(text)) : (j.go && !asksState(text) || order) && !!last);
+    if (start && !hasOps) {
+      goEdit = Object.assign({}, last, j.instructions_ja ? {instructions: j.instructions_ja} : {});   // 返事は requestEdit が「作り直しを始めました。…」を付ける
     } else {
+      if (free && !hasOps && (j.go || !status.running && saysMaking({role: "assistant", text: j.reply_ja, ops: j.ops}))) {
+        // 始める内容がない・始めろと言われていないのに「作っています」と言った。始めていないのに「始めます」とは出さず、前の提案があれば、もう一度見せる
+        Object.assign(j, last ? {reply_ja: "まだ作り直しは始めていません。", ops: last.ops, ready: true, details: last.details || [], instructions_ja: last.instructions || "", modal_cost: last.modal_cost || ""}
+          : {reply_ja: "まだ作り直しは始めていません。作り直す内容が決まっていないので、どう直したいかを書いてください。"});
+      }
       // 送信待ちの文より前（返事を待っていた文のすぐあと）に返事を入れる
       const at = x.chat.indexOf(mine[mine.length - 1]) + 1;
-      x.chat.splice(at, 0, {role: "assistant", text: j.reply_ja, ops: j.ops, ready: j.ready, details: j.details || [], instructions: j.instructions_ja || "", modal_cost: j.modal_cost || "",
-        changed: j.changed || [], diff: j.diff || "", commit: j.commit || null});
+      x.chat.splice(at, 0, {role: "assistant", text: j.reply_ja, ops: j.ops, ready: j.ready, details: j.details || [], instructions: j.instructions_ja || "", modal_cost: j.modal_cost || "", app_fix: j.app_fix_ja || "", record: j.record_ja || "", kept: !!j.kept, released: j.released || [], lyrics_view: j.lyrics_view || null, app_notes: j.app_notes || [], writer: j.writer || "",
+        changed: j.changed || [], diff: j.diff || "", commit: j.commit || null, making: !!status.running});   // making: 本当に作っている間の返事
+      if (start) goEdit = x.chat[at];
     }
   } catch (e) {
     if (e.name !== "AbortError" && !mine.some(m => m.cancelled)) {
@@ -2224,20 +2628,23 @@ async function runChat(r, x) {
       x.chat.splice(at, 0, {role: "assistant", text: "（エラー）" + e.message});
     }
   } finally {
-    chatBusy = false; chatCtl = null; chatId = null;
+    chatBusy = false; chatBusyX = null; chatCtl = null; chatId = null;
     await dbPutRun(r);   // 会話を保存（リロードしても残る）
     if (view === "song") renderChat(r, x);
   }
   if (restartAfter) { await waitRestart(true); return; }   // アプリの Claude がソースコードを直したので、起動し直すのを待って読み込み直す
   if (goEdit) { await requestEdit(r, x, goEdit); return; }
   // 考え中に送られた文があれば、続けて送る
-  const q = (x.chat || []).filter(m => m.queued);
-  if (q.length) { q.forEach(m => { m.queued = false; m.pending = true; }); await runChat(r, x); }
+  for (const p of [{r, x}, ...chatPanels]) {   // ほかの案の欄で送った文も、順に送る
+    const q = (p.x.chat || []).filter(m => m.queued);
+    if (q.length) { q.forEach(m => { m.queued = false; m.pending = true; }); await runChat(p.r, p.x); return; }
+  }
 }
 
 // ---------- マニュアルの修正（どこの・何を・どうする を選ぶ） ----------
 async function setupManual(r, x) {
-  const tabs = document.querySelectorAll(".tabs .tab");
+  const $ = inPanel(x), root = $("chatPanel");
+  const tabs = root.querySelectorAll(".tabs .tab");
   tabs.forEach(t => t.onclick = () => {
     tabs.forEach(u => u.classList.toggle("on", u === t));
     $("tabChat").hidden = t.dataset.tab !== "chat";
@@ -2248,11 +2655,10 @@ async function setupManual(r, x) {
   const boxes = id => [...$(id).querySelectorAll("input[type=checkbox]")].concat(id === "mWhere" ? [$("mWhereOther")] : []);
   const counted = id => boxes(id).filter(c => c.id !== "mWhereOther" || $("mWhereText").value.trim());
   const mostlyOn = id => { const cs = counted(id); return cs.filter(c => c.checked).length * 2 > cs.length; };
-  const refresh = () => document.querySelectorAll("[data-clear]").forEach(b => {
+  const refresh = () => root.querySelectorAll("[data-clear]").forEach(b => {
     b.textContent = mostlyOn(b.dataset.clear) ? "すべてのチェックを外す" : "すべてにチェックする";
   });
-  window._manualRefresh = refresh;
-  document.querySelectorAll("[data-clear]").forEach(b => b.onclick = () => {
+  root.querySelectorAll("[data-clear]").forEach(b => b.onclick = () => {
     const id = b.dataset.clear;
     if (mostlyOn(id)) boxes(id).forEach(c => c.checked = false);
     else if (id === "mHow") $("mHow").querySelectorAll("[value=up],[value=change]").forEach(c => c.checked = true);   // 高くすると低くするは両方には付けない
@@ -2269,20 +2675,23 @@ async function setupManual(r, x) {
     const resp = await fetch("/sections", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({abc: x.meta.abc})});
     const j = await resp.json();
     if (!resp.ok) throw new Error(j.error);
+    if (!$("mWhere")) return;   // 読み込み中に別の曲を開いた
     $("mWhere").innerHTML = j.sections.map(s => `<label><input type="checkbox" value="${s.index}" checked> ${esc(s.label)}</label>`).join("");
     refresh();
   } catch (e) {
+    if (!$("mWhere")) return;
     $("mWhere").innerHTML = `<span class="hint">区切りを読み込めませんでした: ${esc(e.message)}</span>`;
   }
+  idleBtn($("mSend"));
   $("mSend").onclick = async () => {
-    if (status.running) { $("mMsg").textContent = "前の生成・修正がまだ終わっていません"; return; }
+    if (status.running) return;
     const vals = id => [...$(id).querySelectorAll("input[type=checkbox]:checked")].map(c => c.value);
     const how = vals("mHow");
     const body = {meta: x.meta, sections: vals("mWhere").map(Number), what: ["vocal"],
       custom_where: $("mWhereOther").checked ? $("mWhereText").value.trim() : "",
       direction: how.includes("up") ? "up" : how.includes("down") ? "down" : "", change: how.includes("change")};
     $("mMsg").textContent = body.custom_where ? `${aiName} が「その他」を読み取っています…` : "";
-    $("mSend").disabled = true;
+    const send = $("mSend"); send.dataset.wait = "1"; send.disabled = true;
     try {
       const resp = await fetch("/manual", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
       const j = await resp.json();
@@ -2294,13 +2703,44 @@ async function setupManual(r, x) {
     } catch (e) {
       $("mMsg").textContent = "（エラー）" + e.message;
     } finally {
-      $("mSend").disabled = false;
+      delete send.dataset.wait; syncBusy([send]);
     }
   };
 }
 
+// 作り始める直前に、AI が書いた歌詞の音の数が提案とずれていれば、アプリが合わせ直し、直した歌詞を会話に出す（2027-01-01 ユーザー「いちいち言わせるな」）。
+// 始めてよければ true。合わせきれない・キャンセルしたときは始めない（料金はかからない）
+async function fitLyrics(r, x, m, editErr) {
+  const ops = m.ops || [];
+  if (isBgm(r) || !ops.some(o => o.type === "lyrics") || !ops.some(o => o.type === "new_melody" && !(o.sections || []).length)) return true;
+  if (chatBusy) { editErr(`${aiName} の返事が終わってから押してください`); return false; }
+  const said = lineage(r, x).flatMap(v => (v.x.chat || []).filter(c => c.role === "user").map(c => c.text || ""));
+  chatBusy = true; chatBusyX = x; chatCtl = new AbortController(); chatId = Math.random().toString(36).slice(2);
+  renderChat(r, x);
+  try {
+    const resp = await fetch("/fit_lyrics", {method: "POST", headers: {"Content-Type": "application/json"}, signal: chatCtl.signal,
+      body: JSON.stringify({meta: x.meta, ops, request: m.instructions || "", said, chat_id: chatId})});
+    const j = await resp.json();
+    if (!resp.ok) throw new Error(j.error || "歌詞の音の数を確かめられませんでした");
+    if (j.changed.length) {
+      m.ops = j.ops;
+      const seen = new Set(), list = j.changed.filter(c => { const k = c.section + c.after.join(); return !seen.has(k) && seen.add(k); });
+      x.chat.push({role: "assistant", fitted: true, text: "歌詞の音の数が提案とずれていたので、合わせ直しました。この歌詞で作ります。\n\n" + list.map(c => c.section + "\n" + c.after.join("\n")).join("\n\n")});
+    }
+    return true;
+  } catch (e) {
+    if (e.name !== "AbortError") editErr("作り直しは始めていません（料金はかかっていません）: " + e.message);
+    return false;
+  } finally {
+    chatBusy = false; chatBusyX = null; chatCtl = null; chatId = null;
+    await dbPutRun(r);
+    if (view === "song") renderChat(r, x);
+  }
+}
+
 // 修正を頼む。元の曲の音声も送る（一部分だけの修正のとき、そこに差し替えるため）
 async function requestEdit(r, x, m, requestText) {
+  const editErr = (t, w) => editErrAt(x, t, w);
   // タイトルだけの変更なら、作り直さずにすぐ変える
   const titleOp = (m.ops || []).find(o => o.type === "title" && o.title);
   const otherOps = (m.ops || []).filter(o => o.type !== "title");
@@ -2313,13 +2753,16 @@ async function requestEdit(r, x, m, requestText) {
     return;
   }
   editErr("");
-  if (status.running) { editErr("前の生成・修正がまだ終わっていません"); return; }
+  if (status.running) { editErr(IDLE_NOTE()); return; }
   // 参考曲が曲の一部で、どの部分かをまだ答えていなければ、作り直さずに止める（2026-12-04: 答える前に押すと、参考曲の高さを使わずに作り直していた）
   const cref = chainRef(r, x);
   if (cref && cref.full !== true && !cref.part) {
     editErr(cref.full === false ? "参考曲が曲のどの部分かを、上で選んでから作り直してください" : "参考曲を調べています。終わってから作り直してください", "chatRefErr");
     return;
   }
+  if (!await fitLyrics(r, x, m, editErr)) return;
+  if (status.running) { editErr(IDLE_NOTE()); return; }
+  const otherNow = (m.ops || []).filter(o => o.type !== "title");
   const blob = await dbGetAudio(`${r.id}/${x.name}`);
   if (!blob) { editErr("この曲の音声データがありません"); return; }
   const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.readAsDataURL(blob); });
@@ -2327,7 +2770,7 @@ async function requestEdit(r, x, m, requestText) {
   // 画面の「修正の指示」には、これまでの指示を Claude が要約したものを出す（なければ、前のように最後の 3 回分の発言）
   const asked = requestText || (m.instructions && m.instructions.trim()) || (x.chat || []).filter(c => c.role === "user").map(c => c.text).slice(-3).join(" ／ ");
   const resp = await fetch("/edit", {method: "POST", headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({request: asked || "修正", song_title: title, meta: x.meta, audio_b64: b64, ops: otherOps, summary: m.text,
+    body: JSON.stringify({request: asked || "修正", song_title: title, meta: x.meta, audio_b64: b64, ops: otherNow, summary: m.text,
       edit_root: rootKeyOf(r, x), edit_parent: keyOf(r, x), new_title: titleOp ? titleOp.title.trim() : "",
       summarized: !requestText && !!(m.instructions && m.instructions.trim()), cfg_scale: cfgScale(), gpu, n_songs: editCount(), reference: (chainRef(r, x) || {}).id || "", reference_part: (chainRef(r, x) || {}).part || ""})});
   const j = await resp.json();
@@ -2362,7 +2805,11 @@ async function downloadVideo(btn, blob, timing, fileTitle, title) {
       btn.textContent = `動画を作っています… ${Math.round((st.progress || 0) * 100)}%`;
     }
     const a = document.createElement("a");
-    a.href = `/video/${j.id}.mp4`; a.download = (fileTitle || "song").replace(/[\\/:*?"<>|]/g, "") + ".mp4";
+    const vres = await fetch(`/video/${j.id}.mp4`);   // 合言葉が要るので、リンクで開かず受け取ってから保存する
+    if (!vres.ok) throw new Error("動画を受け取れませんでした");
+    const vurl = URL.createObjectURL(await vres.blob());
+    setTimeout(() => URL.revokeObjectURL(vurl), 60000);
+    a.href = vurl; a.download = (fileTitle || "song").replace(/[\\/:*?"<>|]/g, "") + ".mp4";
     document.body.appendChild(a); a.click(); a.remove();
     toast("動画を保存しました");
   } catch (e) {
@@ -2421,9 +2868,15 @@ try { navigator.storage && navigator.storage.persist && navigator.storage.persis
   // 最後に開いていた画面を開く（作っている最中なら生成中の画面。最後の曲が消えていれば、新しく作る画面）
   let last = {};
   try { last = JSON.parse(localStorage.getItem(VIEW_KEY) || "{}"); } catch (e) {}
-  if (status.running && (last.v === "progress" || last.v !== "song")) show("progress");
-  else if (last.v === "song" && groups().has(`${last.runId}/${last.name}`)) show("song", last.runId, last.name);
-  else show(status.running ? "progress" : "form");
+  if (status.running && last.v !== "song" && runKind() === kind) show("progress");   // BGM を作っている間に歌の画面を読み込み直しても、BGM の画面には移らない（逆も同じ）
+  else if (last.v === "song" && groups().has(`${last.runId}/${last.name}`)) {
+    // 最後の作り直しが失敗で終わっていれば、読み込み直しても失敗の知らせの位置を開く
+    const vs = groupOf(`${last.runId}/${last.name}`), newest = vs[vs.length - 1].run;
+    const f = vs.filter((v, i) => (v.run === newest || i === chatIndex(vs)) && ((v.x.chat || []).slice(-1)[0] || {}).failed).pop();
+    if (f) window._openAtChat = keyOf(f.run, f.x);
+    show("song", last.runId, last.name);
+  }
+  else show("form");
 })();
 </script>
 </body>

@@ -24,6 +24,9 @@ TAG_DIM = (255, 255, 255, 102)
 
 
 def _font_path(weight):
+    noto = f"/usr/share/fonts/opentype/noto/NotoSansCJK-{'Bold' if weight == 'W6' else 'Regular'}.ttc"   # サーバー（Linux）には ヒラギノ がない
+    if os.path.exists(noto):
+        return noto   # 1 番目の書体が日本語用
     d = "/System/Library/Fonts"
     for f in os.listdir(d):
         if unicodedata.normalize("NFC", f) == f"ヒラギノ角ゴシック {weight}.ttc":

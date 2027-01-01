@@ -448,6 +448,8 @@ def _mmss(s):
 def summarize(r):
     """分析結果を、Claude（曲調の指示と歌詞を書く係）に渡す日本語の文章にする。メロディの音の並びは含めない"""
     L = [f"参考曲の分析（全体 {_mmss(r['曲の長さ（秒）'])}、{r['小節の数']}小節、テンポ {r['テンポ']}）",
+         *([f"注意: テンポは {r['テンポ']} と測れたが、拍の並びから数えると約 {r['拍から数えた速さ']:.0f} で、食い違っている。どちらが正しいかは分からないので、この参考曲の速さを決めつけない。"]
+           if abs(r["テンポ"] - r.get("拍から数えた速さ", r["テンポ"])) > 3 else []),
          "区切りの名前は、くり返しと歌の高さからの推定。",
          "", "■ 構成（始まり / 区切り / 小節 / 一番大きい所との音量差）"]
     secs = r["区切り"]
@@ -474,7 +476,15 @@ def summarize(r):
         L.append(f"【{m['名前']}】")
         v = s.get("歌")
         if v:
-            L.append(f"  歌: 音域 {v['音域']}（中心 {v['中心の高さ']}）、1秒あたり {v['1秒あたりの音の数']}音、"
+            # 高さは、歌った長さで数えた内訳（ref_pitch.py）があれば、そちらを書く（2027-01-01: 判定の目標は F3 なのに、ここには古い F#3 が残っていた）
+            h = (((r.get("歌の高さ") or {}).get("区切り") or {}).get(PART_EN.get(m["名前"])) or {}).get("hist")
+            high = f"音域 {v['音域']}（中心 {v['中心の高さ']}）"
+            if h:
+                import pitch_range as pr
+                h = {int(p): x for p, x in h.items()}
+                main = [p for p in sorted(h) if h[p] >= .03]
+                high = f"よく歌う高さ {pr.nn(main[0])}〜{pr.nn(main[-1])}（中心 {pr.nn(pr.mid_of(h))}）"
+            L.append(f"  歌: {high}、1秒あたり {v['1秒あたりの音の数']}音、"
                      f"歌っている時間 {int(v['歌っている時間の割合'] * 100)}%、伸ばす音 {v['伸ばす音（0.6秒以上）の数']}（うちビブラート {v['ビブラートのある伸ばし']}）、"
                      f"平均の跳躍 {v['平均の跳躍（半音）']}半音、高い音での声の強さ {v['高い音での声の強さ（平均を1）']}倍")
         d = s["ドラム"]
@@ -553,6 +563,17 @@ def is_full_song(r):
     return r.get("曲の長さ（秒）", 0) >= 90 and "サビ" in names and bool(names - {"サビ"})
 
 
+def _with_hist(t, hist):
+    """目標 t に、キーの判定と同じ読み方で測った歌の内訳（ref_pitch.py）を足し、真ん中の高さと一番低い音をそちらの値にする（2027-01-01）"""
+    import pitch_range as pr
+    hist = {n: h for n, h in hist.items() if h}
+    if not t or not hist:
+        return t
+    hs = {n: {int(p): v for p, v in h["hist"].items()} for n, h in hist.items()}
+    lows = [min(p for p in h if sum(v for q, v in h.items() if q <= p) >= .02) for h in hs.values()]   # 一番下の 2% は、読み誤りが混じる
+    return dict(t, targets=dict(t["targets"], **{n: pr.mid_of(h) for n, h in hs.items()}), floor=min(lows), hist=hist)
+
+
 def part_target(r, part):
     """曲の一部だけの参考曲を、ユーザーが答えた部分（part: Aメロ／Bメロ／サビ／Cメロ）の目標にする。
     その部分の歌の真ん中の高さ（区切りごとの値の真ん中）と最低音を、その区切りの種類だけの目標にする。ほかの区切りは比べない"""
@@ -572,10 +593,11 @@ def part_target(r, part):
     c = int(round(statistics.median(cs)))
     lows = [lo for lo in lows if c - lo <= 7] or lows
     en = PART_EN[part]
-    return {"targets": {en: c}, "floor": min(lows), "rates": ({en: round(statistics.median(rates), 2)} if rates else {}), "part": part}
+    t = {"targets": {en: c}, "floor": min(lows), "rates": ({en: round(statistics.median(rates), 2)} if rates else {}), "part": part}
+    return _with_hist(t, {en: (r.get("歌の高さ") or {}).get("全体")})
 
 
-def range_target(r):
+def old_range_target(r):
     """YuE2 の楽譜を合わせる目標: 区切りの種類ごとの歌の中心（最初に出てきた区切りの値。MIDI 番号）と、歌の最低音。
     最低音は、中心より 7 半音より下の値を測り間違い（別の音を拾った）として除いてから一番低いもの"""
     import librosa
@@ -592,3 +614,8 @@ def range_target(r):
         if c - lo <= 7:
             lows.append(lo)
     return {"targets": targets, "floor": min(lows) if lows else None, "rates": rates} if targets else None
+
+
+def range_target(r):
+    """YuE2 に合わせさせる目標（区切りの種類ごとの真ん中の高さ・一番低い音・歌の速さ・音の内訳）"""
+    return _with_hist(old_range_target(r), (r.get("歌の高さ") or {}).get("区切り") or {})

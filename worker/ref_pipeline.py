@@ -16,9 +16,9 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEPARATOR_PY = os.path.expanduser("~/Downloads/music-separator/backend/venv/bin/python")
+SEPARATOR_PY = os.environ.get("MG_SEPARATOR_PY") or os.path.expanduser("~/Downloads/music-separator/backend/venv/bin/python")   # サーバーでは環境変数で場所を渡す
 DRUMSEP = "MDX23C-DrumSep-aufr33-jarredou.ckpt"
-MODEL_DIR = os.path.expanduser("~/.cache/audio-separator-models")
+MODEL_DIR = os.environ.get("MG_MODEL_DIR") or os.path.expanduser("~/.cache/audio-separator-models")
 
 
 def file_id(path):
@@ -39,6 +39,61 @@ def split_drums(drums_wav, out):
         os.replace(os.path.join(out, f), os.path.join(out, f"{name}.wav"))
 
 
+BPM_KEY = "拍から数えた速さ"
+
+
+def same_bpm(song, r):
+    """参考曲の BPM の数字を、できた曲の判定・曲分離AI と同じ測り方（check_song.analyze）にそろえる（2026-12-31 ユーザー「統一して」）。
+    小節・拍の位置は、これまでどおりドラムから取ったものを使う。その速さは BPM_KEY に残し、BPM と食い違う曲は文章に書いて伝える（ref_analyze.summarize）"""
+    import check_song
+    return dict(r, **{BPM_KEY: r["テンポ"], "テンポ": check_song.analyze(song)[3]})
+
+
+PITCH = "歌の高さ"
+
+
+def separate(song, stems, log):
+    log("楽器ごとに分けています")
+    subprocess.run([SEPARATOR_PY, os.path.join(HERE, "ref_separate.py"), song, stems], check=True, capture_output=True, text=True)
+
+
+def pitch(stems, log):
+    """歌の高さの内訳（ref_pitch.py。キーの判定と同じ読み方）"""
+    log("歌の高さを測っています")
+    dst = os.path.join(stems, "pitch.json")
+    p = subprocess.run([SEPARATOR_PY, os.path.join(HERE, "ref_pitch.py"), stems, dst], capture_output=True, text=True)
+    if p.returncode:
+        raise RuntimeError("歌の高さを測れませんでした:\n" + p.stderr[-600:])
+    return json.load(open(dst))
+
+
+def pitch_old(r):
+    import ref_pitch
+    return (r.get(PITCH) or {}).get("版") != ref_pitch.VERSION
+
+
+LYRICS = "歌詞"
+
+
+def lyrics(stems, r, log):
+    """歌詞の聞き取り（ref_lyrics.py）。歌の高さ（pitch）で推定した区切りに分ける。聞き取れなくても、ほかの分析は使えるので止めない"""
+    import ref_lyrics
+    log("歌詞を聞き取っています")
+    dst = os.path.join(stems, "lyrics.json")
+    secs = r[PITCH].get("区切りの時刻") or []
+    p = subprocess.run([SEPARATOR_PY, os.path.join(HERE, "ref_lyrics.py"), stems, dst, json.dumps([x[0] for x in secs])], capture_output=True, text=True)
+    if p.returncode:
+        log("歌詞を聞き取れませんでした: " + p.stderr.strip()[-200:])
+        return None
+    j = json.load(open(dst))
+    return {"版": j["版"], "文": j["文"], "区切り": ref_lyrics.by_section(j["文"], secs or [[0, 1e9, ""]])}
+
+
+def lyrics_old(r):
+    import ref_lyrics
+    return (r.get(LYRICS) or {}).get("版") != ref_lyrics.VERSION
+
+
 def run(song, cache_root, bpm=None, log=print):
     """(analysis, summary)。キャッシュがあればそれを返す"""
     import ref_analyze
@@ -46,17 +101,35 @@ def run(song, cache_root, bpm=None, log=print):
     a_path, s_path = os.path.join(d, "analysis.json"), os.path.join(d, "summary.txt")
     if os.path.exists(a_path) and os.path.exists(s_path):
         log("前に分析した結果を使います")
-        return json.load(open(a_path)), open(s_path).read()
+        r, s = json.load(open(a_path)), open(s_path).read()
+        if BPM_KEY not in r:   # 2026-12-31 より前の分析は、BPM の数字だけ測り直す
+            r, s = same_bpm(song, r), None
+            s = ref_analyze.summarize(r)
+            json.dump(r, open(a_path, "w"), ensure_ascii=False, indent=1)
+            open(s_path, "w").write(s)
+        if pitch_old(r) or lyrics_old(r):   # 2027-01-01 より前の分析には、歌の高さの内訳と歌詞がない。そこだけ測り足す
+            stems = os.path.join(d, "stems")
+            try:
+                separate(song, stems, log)
+                if pitch_old(r):
+                    r[PITCH] = pitch(stems, log)
+                r[LYRICS] = lyrics(stems, r, log)
+            finally:
+                shutil.rmtree(stems, ignore_errors=True)
+            json.dump(r, open(a_path, "w"), ensure_ascii=False, indent=1)
+        s = ref_analyze.summarize(r)   # 文章は毎回、今の書き方で作る
+        open(s_path, "w").write(s)
+        return r, s
     os.makedirs(d, exist_ok=True)
     stems, drums = os.path.join(d, "stems"), os.path.join(d, "drums")
     try:
-        log("楽器ごとに分けています")
-        subprocess.run([SEPARATOR_PY, os.path.join(HERE, "ref_separate.py"), song, stems], check=True,
-                       capture_output=True, text=True)
+        separate(song, stems, log)
         log("ドラムを打楽器ごとに分けています")
         split_drums(os.path.join(stems, "Drums.wav"), drums)
         log("中身を測っています")
-        r = ref_analyze.analyze(song, stems, drums, bpm)
+        r = same_bpm(song, ref_analyze.analyze(song, stems, drums, bpm))
+        r[PITCH] = pitch(stems, log)
+        r[LYRICS] = lyrics(stems, r, log)
         s = ref_analyze.summarize(r)
         json.dump(r, open(a_path, "w"), ensure_ascii=False, indent=1)
         open(s_path, "w").write(s)

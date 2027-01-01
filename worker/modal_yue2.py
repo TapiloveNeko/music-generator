@@ -17,7 +17,7 @@ import modal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WHEEL = "https://huggingface.co/m-a-p/YuE2-3B/resolve/main/yue2_infer-0.1.5-py3-none-any.whl"
-FILES = ["check_song.py", "vocal_check.py", "keyjudge.py", "key_analysis.py", "fastviterbi.py", "sections.py", "lyricmora.py", "abc_tools.py", "abc_edit.py", "abc_chords.py", "section_keys.py", "speed_frame.py", "bgm_score.py", "llm.py", "align.py", "yue2_job.py",
+FILES = ["check_song.py", "vocal_check.py", "keyjudge.py", "key_analysis.py", "fastviterbi.py", "sections.py", "lyricmora.py", "abc_tools.py", "abc_edit.py", "abc_chords.py", "section_keys.py", "speed_frame.py", "pitch_range.py", "why.py", "bgm_score.py", "llm.py", "align.py", "yue2_job.py",
          "yomi.py", "yomi_jmdict.tsv.gz", "yomi_jmdict_LICENSE.txt", "rmvpe.py", "vocal_pitch.py"]
 GPU = os.environ.get("MODAL_GPU", "L40S")
 
@@ -86,6 +86,12 @@ def split_cases(job):
     return jobs
 
 
+def lost(f):
+    """結果を書かずに止まった案の理由"""
+    from why import crash_reason, plain
+    return crash_reason(f.get("log.txt", b"").decode(errors="replace")) if isinstance(f, dict) else plain(type(f).__name__, str(f))
+
+
 def merge_edit(results):
     """作り直しの、案ごとの結果を 1 つにまとめる。曲のファイル（edit_try1 など）は案ごとに同じ名前なので、案の番号を付ける。
     edit_result.json の cases に案ごとの結果を並べる"""
@@ -104,7 +110,7 @@ def merge_edit(results):
                     r["name"] = new(r["name"])
         else:
             logs.append(f"===== {k}案目 =====\n途中で止まりました: {f!r}\n".encode())
-        cases.append(dict(r or {"ok": False, "reason": "途中で止まりました" + ("" if isinstance(f, dict) else f"（{str(f)[:200]}）")}, case=k))
+        cases.append(dict(r or {"ok": False, "reason": lost(f)}, case=k))
     first = next((c for c in cases if c.get("ops")), {})
     files["edit_result.json"] = json.dumps({"ok": any(c.get("ok") for c in cases), "ops": first.get("ops", []), "summary": first.get("summary", ""), "cases": cases},
                                            ensure_ascii=False, indent=1).encode()
@@ -117,12 +123,15 @@ def merge(results, mode="generate"):
     結果の一覧（results.json・generate_result.json）はつなげ、log.txt は案ごとに区切って並べる"""
     if mode == "edit":
         return merge_edit(results)
-    files, logs, res_all, judge_fails, range_fail = {}, [], [], [], 0
+    files, logs, res_all, judge_fails, range_fail, case_fails = {}, [], [], [], 0, []
     for k, f in enumerate(results, 1):
         if not isinstance(f, dict):   # その案の GPU が途中で止まった
             logs.append(f"===== {k}案目 =====\n途中で止まりました: {f!r}\n".encode())
-            judge_fails.append(f"{k}案目: 途中で止まりました（{str(f)[:200]}）")
+            judge_fails.append(f"{k}案目: {lost(f)}")
+            case_fails.append(judge_fails[-1])
             continue
+        if "generate_result.json" not in f:
+            case_fails.append(f"{k}案目: {lost(f)}")
         for name, data in f.items():
             if name == "log.txt":
                 logs.append(f"===== {k}案目 =====\n".encode() + data)
@@ -132,10 +141,11 @@ def merge(results, mode="generate"):
                 g = json.loads(data)
                 judge_fails += g.get("judge_fails") or []
                 range_fail += g.get("range_failures") or 0
+                case_fails += g.get("case_fails") or []
             else:
                 files[name] = data
     files["results.json"] = json.dumps(res_all, ensure_ascii=False, indent=1).encode()
-    files["generate_result.json"] = json.dumps({"range_failures": range_fail, "judge_fails": judge_fails}, ensure_ascii=False).encode()
+    files["generate_result.json"] = json.dumps({"range_failures": range_fail, "judge_fails": judge_fails, "case_fails": case_fails}, ensure_ascii=False).encode()
     files["log.txt"] = b"\n".join(logs)
     return files
 
@@ -144,17 +154,57 @@ def main(job_path, out_dir):
     job = json.load(open(job_path))
     os.makedirs(os.path.join(out_dir, "outputs"), exist_ok=True)
     jobs = split_cases(job)
+    remote = os.path.join(out_dir, "remote.json")
+    if os.environ.get("MG_STORE"):   # サーバーに置いたとき: サーバーが起動し直しても、続きから受け取れるように作る
+        files = detached(job, jobs, remote)
+    else:
+        files = attached(job, jobs)
+    for name, data in files.items():
+        dst = os.path.join(out_dir, name if name == "log.txt" else os.path.join("outputs", name))
+        open(dst, "wb").write(data)
+        print("保存:", name, flush=True)
+    open(os.path.join(out_dir, "done"), "w").write("ok")   # 最後まで受け取れた印（アプリが確かめる）
+
+
+def detached(job, jobs, remote):
+    """こちらが止まっても Modal の処理が続くように頼み、処理の番号を remote.json に残す。remote.json があれば、新しく頼まずに続きを受け取る"""
+    def take(calls):
+        got = []
+        for c in calls:
+            try:
+                got.append(c.get())
+            except Exception as e:  # noqa: BLE001  1 案が途中で止まっても、ほかの案の曲は受け取る
+                if len(calls) == 1:
+                    raise
+                got.append(e)
+        return got[0] if len(got) == 1 else merge(got, job["mode"])
+    calls = []
+    try:
+        if os.path.exists(remote):
+            print("前に頼んだ処理の続きを受け取ります", flush=True)
+            calls = [modal.FunctionCall.from_id(i) for i in json.load(open(remote))["calls"]]
+            return take(calls)
+        with modal.enable_output(), app.run(detach=True):
+            for j in jobs:
+                calls.append(run.spawn(j))
+            with open(remote + ".tmp", "w") as f:
+                json.dump({"calls": [c.object_id for c in calls]}, f)
+            os.replace(remote + ".tmp", remote)
+            return take(calls)
+    except KeyboardInterrupt:   # 画面の「キャンセル」。頼んだ処理を止める（止めないと料金がかかり続ける）
+        for c in calls:
+            c.cancel(terminate_containers=True)
+        raise
+
+
+def attached(job, jobs):
     with modal.enable_output(), app.run():
         if len(jobs) == 1:
             files = run.remote(jobs[0])
         else:
             # 案の数だけ GPU を同時に使う。1 案が途中で止まっても、ほかの案の曲は受け取る
             files = merge(list(run.map(jobs, order_outputs=True, return_exceptions=True)), job["mode"])
-    for name, data in files.items():
-        dst = os.path.join(out_dir, name if name == "log.txt" else os.path.join("outputs", name))
-        open(dst, "wb").write(data)
-        print("保存:", name, flush=True)
-    open(os.path.join(out_dir, "done"), "w").write("ok")   # 最後まで受け取れた印（アプリが確かめる）
+    return files
 
 
 if __name__ == "__main__":

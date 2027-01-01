@@ -342,10 +342,13 @@ class SectionLimiter:
         self.expect, self.next_head, self.need_ins = None, None, None
         self.n_low = self.n_mid = self.n_high = 0   # 書き直す区切りで書いた歌の音の数（真ん中の高さより低い・近い・高い）
         self._reset_line()
-        self.started = False
+        self.started, self.band = False, None
         for ch in head_text:
             self._char(ch)
         self.started = True
+        if shape.get("pitch"):   # 参考曲の音の内訳（pitch_range.shape）
+            import pitch_range
+            self.band = pitch_range.Band(shape["pitch"])
 
     def _reset_line(self):
         self.local = {}   # 小節の中の臨時記号（文字 → 半音）
@@ -378,6 +381,8 @@ class SectionLimiter:
         c = self.shape.get("center")
         if c is None or not self.started or getattr(self, "relax_center", False) or not self.vocal():
             return True
+        if self.band:
+            return self.band.allow(p)
         tol = self.shape.get("center_tol", 2)
         total = self.n_low + self.n_mid + self.n_high
         if total < 2:
@@ -399,6 +404,7 @@ class SectionLimiter:
     def copy(self):
         c = SectionLimiter.__new__(SectionLimiter)
         c.__dict__.update(self.__dict__)
+        c.band = self.band.copy() if self.band else None
         return c
 
     def vocal(self):
@@ -439,6 +445,8 @@ class SectionLimiter:
         self.units += d
         if self.units > BAR_UNITS:
             return False
+        if self.vocal() and self.started and self.band and (self.cur_rest or self.note_letter):
+            self.band.add(None if self.cur_rest else self._note_pitch(), d)
         if self.vocal() and not self.cur_rest:
             self.bar_n += 1
         if self.vocal() and not self.cur_rest and self.note_letter:
@@ -538,7 +546,7 @@ class SectionLimiter:
         if ch == '"':
             ok = self._close_note()
             self.in_quote, self.quote = True, ""
-            return ok and self.vocal() and self.units == 0 and not self.full()
+            return ok and self.vocal() and self.units == 0 and not self.full() and not self.line[:-1].endswith('"')   # コード名を続けて 2 つ書かせない（コード名だけを並べ続けて、書き終わらないことがあった。2027-01-01）
         if self.cur_open and ch.isdigit():
             if not self.digits and self.vocal() and not self.cur_rest and self.note_letter and not self._pitch_ok(self._note_pitch()):
                 return False   # 高さが枠の外のまま、長さを書かない
@@ -546,6 +554,8 @@ class SectionLimiter:
             if not any(str(x).startswith(self.digits) for x in abc_tools.DURATIONS):
                 return False   # 使えない長さ（5 など）
             v = int(self.digits)
+            if self.band and self.vocal() and not self.cur_rest and not getattr(self, "relax_center", False) and not self.band.long_ok(self._note_pitch(), v):
+                return False   # 伸ばすと、参考曲の低い音・高い音の割合から外れる
             if self.units + v > BAR_UNITS and not any(str(x).startswith(self.digits) and x <= BAR_UNITS - self.units for x in abc_tools.DURATIONS):
                 return False
             if self.vocal() and not self.last_bar() and v > self._dmax() \
@@ -582,6 +592,8 @@ class SectionLimiter:
             self.line_bars += 1
             if self.vocal():
                 self.bars += 1
+                if self.started and self.band:
+                    self.band.bar(self.bars)
                 if self.bars > self.shape["bars"]:
                     return False
             elif self.need_ins is not None and self.line_bars > self.need_ins:
@@ -731,14 +743,140 @@ def limited_abc(pipe, request, head, shape, next_mark, seed, log=print):
 #   - 音の高さ: 参考曲の最低音 -2 半音 〜 その区切りの真ん中 +5 半音
 #   - 真ん中の高さ: その区切りの真ん中 ±2 半音より低い音（高い音）が、ほかの音より多くならない
 # リズム・小節の数・メロディーの形は YuE2 が選ぶ。参考曲にない区切り（イントロなど）と伴奏の行には枠をかけない
-class PitchLimiter:
-    def __init__(self, head_text, targets, floor, tol=2):
+class TieRules:
+    """音をつなぐ記号（-）の決まり: つないだ次は、同じ高さの音でなければならない（休み・別の高さは、読めない楽譜になる）。
+    YuE2 が楽譜を書く途中で、決まりを破る候補を選ばせないために使う（2026-12-31: この崩れで、作り直しが 5 回続けて止まった）"""
+    ALT = {"=": 0, "_": -1, "__": -2, "^": 1, "^^": 2}
+
+    def __init__(self):
+        self.sig, self.pend, self.voice = {}, {}, None
+        self._line()
+
+    def _line(self):
+        self.line, self.quote, self.local, self.last = "", None, {}, None
+        self._note()
+
+    def _note(self):
+        self.acc, self.letter, self.marks, self.open = "", "", 0, False
+
+    def copy(self):
+        c = TieRules.__new__(TieRules)
+        c.__dict__.update(self.__dict__)
+        c.sig, c.pend, c.local = dict(self.sig), dict(self.pend), dict(self.local)
+        return c
+
+    def _written(self):
         import abc_edit
+        return 60 + abc_edit.NATURAL[self.letter.upper()] + (12 if self.letter.islower() else 0) + 12 * self.marks
+
+    def _pitch(self):
+        L, w = self.letter.upper(), self._written()
+        if self.acc:
+            return w + self.ALT.get(self.acc, 0)
+        old = self.pend.get(self.voice)
+        if old and old[1] == w:
+            return old[0]
+        return w + self.local.get(L, self.sig.get(self.voice, self.sig.get(None, {})).get(L, 0))
+
+    def _mark_done(self):
+        """高さが決まった所（長さ・つなぐ記号・次の音の手前）で確かめる"""
+        if not self.open:
+            return True
+        self.open = False
+        p, old = self._pitch(), self.pend.get(self.voice)
+        if self.acc:
+            self.local[self.letter.upper()] = self.ALT.get(self.acc, 0)
+        self.last = (p, self._written())
+        self.pend[self.voice] = None
+        return not old or old[0] == p
+
+    def feed(self, ch):
+        import abc_edit
+        if ch == "\n":
+            ok, line = self._mark_done(), self.line.strip()
+            m = re.match(r"^V:\s*(\w+)", line)
+            if m and " clef=" not in line:
+                self.voice = m.group(1)
+            if line.startswith("K:"):
+                try:
+                    sig = abc_edit.keysig(line[2:].strip())
+                    if self.voice is None:
+                        self.sig = {None: sig}
+                    else:
+                        self.sig[self.voice] = sig
+                except Exception:  # noqa: BLE001  読めないキーは、書き終わってから確かめる
+                    pass
+            self._line()
+            return ok
+        self.line += ch
+        if self.voice is None or self.line[0] in "VKMXTLQ%":
+            return True
+        if self.quote:
+            self.quote += ch
+            if ch == self.quote_end:
+                if ch == "]" and self.quote.startswith("[K:"):
+                    try:
+                        self.sig[self.voice], self.local = abc_edit.keysig(self.quote[3:-1].strip()), {}
+                    except Exception:  # noqa: BLE001
+                        pass
+                self.quote = None
+            return True
+        if ch in '"[':
+            ok = self._mark_done()
+            self.quote, self.quote_end = ch, '"' if ch == '"' else "]"
+            return ok
+        if ch in "_^=":
+            ok = self._mark_done()
+            self.acc = (self.acc if not self.letter else "") + ch
+            self.letter = ""
+            return ok
+        if ch in "ABCDEFGabcdefg":
+            ok = self._mark_done()
+            self.acc = self.acc if not self.letter else ""
+            self.letter, self.marks, self.open = ch, 0, True
+            old = self.pend.get(self.voice)
+            # 文字だけで外れが決まるのは、音の名前が違うとき（オクターブは、あとの記号で決まる）
+            if not old or not ok:
+                return ok
+            if not self.acc and (old[1] - self._written()) % 12 == 0:   # 臨時記号なしで同じ文字なら、つないだ音の高さを引き継ぐ
+                return True
+            return (old[0] - self._pitch()) % 12 == 0
+        if ch in ",'":
+            if not self.open:   # オクターブの記号は、音の文字のすぐあとにだけ書ける（音のない所では高さが決まらず、KeyError: '' で止まっていた。2027-01-01）
+                return False
+            self.marks += 1 if ch == "'" else -1
+            old = self.pend.get(self.voice)
+            # つないだ音のオクターブを通り過ぎたら、あとの記号では戻れない
+            return not old or (self._pitch() <= old[0] if ch == "'" else self._pitch() >= old[0])
+        ok = self._mark_done()
+        if ch in "zZ":
+            self.last, self.letter, self.acc = None, "", ""
+            return ok and not self.pend.get(self.voice)
+        if ch == "-":
+            if self.last is None:
+                return False
+            self.pend[self.voice] = self.last
+        elif ch == "|":
+            self.local, self.last = {}, None
+        return ok
+
+    def can_end(self):
+        c = self.copy()
+        return c._mark_done() and not any(c.pend.values())
+
+
+class PitchLimiter:
+    def __init__(self, head_text, targets, floor, tol=2, rng=None):
+        import abc_edit
+        self.rng = rng            # 参考曲の音の内訳（pitch_range.shape）。あれば、真ん中だけでなく低い音・高い音の割合と 2 小節ごとの高さも守らせる
+        self.band, self.bars, self.cur, self.num, self.tied = None, 0, None, "", False   # cur: 長さを書いている途中の音（(高さ,)。休みは (None,)）
+        self.rules = TieRules()
         self.targets, self.floor, self.tol = targets or {}, floor, tol
         m = re.search(r"^K:\s*(\S+)", head_text, re.M)
         self.key = m.group(1) if m else "C"
         self.sig = abc_edit.keysig(self.key)
         self.section, self.voice, self.line = None, None, ""
+        self.on, self.nth = True, {}   # on: 今の区切りの高さを参考曲に合わせるか（pitch_range.wants）、nth: 区切りの種類ごとに何番目まで来たか
         self.counts = [0, 0, 0]   # 今の区切りで書いた歌の音（真ん中より低い・近い・高い）
         self.relax = False
         self._reset_note()
@@ -748,16 +886,20 @@ class PitchLimiter:
 
     def _reset_note(self):
         self.in_quote, self.acc, self.letter, self.marks = False, "", "", 0
+        self.held = False   # 今の音が、前の音をつないで（-）のばしているだけか
 
     def copy(self):
         c = PitchLimiter.__new__(PitchLimiter)
         c.__dict__.update(self.__dict__)
         c.counts = list(self.counts)
         c.local = dict(self.local)
+        c.nth = dict(self.nth)
+        c.rules = self.rules.copy()
+        c.band = self.band.copy() if self.band else None
         return c
 
     def _active(self):
-        return self.voice == "Vocal" and self.section in self.targets and not self.line.startswith(("V", "%"))
+        return self.voice == "Vocal" and self.on and self.section in self.targets and not self.line.startswith(("V", "%", "K", "M"))
 
     def _pitch(self):
         import abc_edit
@@ -769,9 +911,13 @@ class PitchLimiter:
         return 60 + abc_edit.NATURAL[L] + (12 if self.letter.islower() else 0) + 12 * self.marks + alt - 12   # 楽譜は歌を 1 オクターブ上に書く
 
     def _ok(self, p):
+        if self.held:   # のばしているだけの音は新しい音ではない（高さは TieRules が前の音と同じに限る）。ここで禁じると、書ける続きが 1 つもなくなる（2027-01-01）
+            return True
         c = self.targets[self.section]
         if self.floor is not None and p < self.floor - 2:
             return False
+        if self.band:
+            return p <= self.band.sh["top"] if self.relax else self.band.allow(p)
         if p > c + 5:
             return False
         if self.relax:
@@ -790,20 +936,52 @@ class PitchLimiter:
         if self.letter and self._active():
             p = self._pitch()
             c = self.targets[self.section]
-            self.counts[0 if p < c - self.tol else 2 if p > c + self.tol else 1] += 1
+            if not self.held:
+                self.counts[0 if p < c - self.tol else 2 if p > c + self.tol else 1] += 1
+            self._length()
+            self.cur, self.tied = (p,), self.held   # tied: つないでのばしているだけの音（行き止まりにしないよう、長さでは外さない）
             if self.acc:
                 self.local[self.letter.upper()] = {"=": 0, "_": -1, "__": -2, "^": 1, "^^": 2}.get(self.acc, 0)
-        self.acc, self.letter, self.marks = "", "", 0
+        self.acc, self.letter, self.marks, self.held = "", "", 0, False
+
+    def _length(self):
+        """長さまで書き終えた音・休みを、内訳に足す"""
+        if self.cur and self.band:
+            self.band.add(self.cur[0], int(self.num or 1))
+        self.cur, self.num = None, ""
+
+    def _new_section(self):
+        import pitch_range
+        self.bars = 0
+        sh = pitch_range.shape(self.rng, self.section, self.key) if self.on and self.section in self.targets else None
+        self.band = pitch_range.Band(sh) if sh else None
 
     def feed(self, s):
         """文字列を順に読む。枠を外れる文字があれば False（途中まで読んだ状態は壊れるので、確かめるときは allows を使う）"""
         for ch in s:
+            if not self.rules.feed(ch):
+                return False
             if ch == "\n":
                 self._close()
+                self._length()
                 line = self.line.strip()
+                if line.startswith("K:") and self.voice in (None, "Vocal"):   # 区切りの途中でキーが変わったら、そのキーで高さを数える
+                    try:
+                        import abc_edit
+                        self.sig = abc_edit.keysig(line[2:].strip())
+                        if self.key != line[2:].strip():
+                            self.key = line[2:].strip()
+                            if self.band and not self.band.tot:
+                                self._new_section()
+                    except Exception:  # noqa: BLE001
+                        pass
                 if line.startswith("%"):
                     self.section = line[1:].strip().split()[0] if line[1:].strip() else None
                     self.counts = [0, 0, 0]
+                    import pitch_range
+                    self.nth[self.section] = self.nth.get(self.section, 0) + 1
+                    self.on = pitch_range.wants(self.rng, self.section or "", self.nth[self.section])
+                    self._new_section()
                 v = re.match(r"^V:\s*(\w+)", line)
                 if v:
                     self.voice = v.group(1)
@@ -818,16 +996,26 @@ class PitchLimiter:
                 if ch == '"':
                     self.in_quote = False
                 continue
+            if ch.isdigit() and (self.letter or self.cur):
+                self._close()
+                self.num += ch
+                if self.band and self.cur and self.cur[0] is not None and not self.relax and not self.tied and not self.band.long_ok(self.cur[0], int(self.num)):
+                    return False
+                continue
             if ch == '"':
                 self._close()
+                self._length()
                 self.in_quote = True
             elif ch in "_^=":
                 if self.letter:
                     self._close()
+                self._length()
                 self.acc += ch
             elif ch in "ABCDEFGabcdefg":
                 self._close_keep_acc()
+                self._length()
                 self.letter = ch
+                self.held = bool(self.rules.pend.get(self.rules.voice))
                 if not self._ok(self._pitch()):
                     return False
             elif ch in ",'":
@@ -837,8 +1025,14 @@ class PitchLimiter:
                         return False
             else:
                 self._close()
-                if ch == "|":
+                self._length()
+                if ch in "zZ":
+                    self.cur = (None,)
+                elif ch == "|":
                     self.local = {}
+                    self.bars += 1
+                    if self.band:
+                        self.band.bar(self.bars)
         return True
 
     def _close_keep_acc(self):
@@ -850,7 +1044,59 @@ class PitchLimiter:
         return self.copy().feed(s)
 
 
-def ranged_abc(pipe, request, head, targets, floor, seed, log=print):
+def goes_on(c, s, lim, ok):
+    """この候補を書いたあと、続きに書ける音が 1 つでもあるか。ないのに書かせると、次に進めなくなる（2027-01-01）。
+    確かめるのは、次に来るものが決まっている 2 つの場面だけ: 半音の記号（_ ^ =）のあと（音の文字）と、つなぐ記号（-）のあと（同じ高さの音）。
+    c は YuE2 の書いた文字、s は決まりの確かめに渡す文字（キーの行を入れたあと）"""
+    if not s:
+        return True
+    if s[-1] in "_^=":
+        return any(ok(c + d + x) and lim.allows(s + d + x) for d in (("", s[-1]) if s[-1] != "=" else ("",)) for x in "ABCDEFGabcdefg")
+    after = lim.copy()
+    after.feed(s)
+    r = after.rules
+    if not r.pend.get(r.voice) or r.open or r.acc and not r.letter or r.line[:1] in tuple("VKMXTLQ%"):   # つないでいる途中ではないか、のばす音を書き始めたあと
+        return True
+    if r.quote:   # コード名を書いている途中。音の決まりには関わらないので、コード名の手前で確かめる
+        k = len(r.quote)
+        if k > min(len(c), len(s)) or not c[:-k]:
+            return True
+        c, s = c[:-k], s[:-k]
+    heads = ["", "|"]   # 同じ小節の続きか、次の小節の頭
+    if not r.quote:
+        heads += ["|\nV: Vocal\n", "\nV: Vocal\n"]   # 行の終わりなら、次の歌の行の頭
+    return any(ok(c + h + a + x + o) and lim.allows(s + h + a + x + o)
+               for h in heads for a in ("", "^", "_", "=") for x in "ABCDEFGabcdefg" for o in ("", "'", ","))
+
+
+def next_allowed(raw, lim, ok, end_id, decode):
+    """決まりの中で書ける続きのうち、YuE2 の確率が一番高いもの。なければ「真ん中に寄せる」枠だけを外して探す（音域の枠は守る）。
+    くじで選べる候補（上位 30 個まで）が全部外れたときに使う。(番号, 文字, 枠を外したか)。本当に 1 つもなければ (None, None, False)
+    ok(文字) は、lim のほかの決まり"""
+    import torch
+    order = torch.argsort(raw, descending=True)[:20000].tolist()
+    first = {}   # 1 文字目が決まりで書けないなら、その文字で始まる続きも全部書けない（候補ごとに確かめると、GPU を何秒も待たせる。2027-01-01）
+    for relax in (False, True):
+        lim.relax = relax
+        try:
+            for t_ in order:
+                if t_ == end_id:
+                    if lim.rules.can_end():
+                        return t_, "", relax
+                    continue
+                s = decode([t_])
+                if not s:
+                    continue
+                if s[0] not in first:
+                    first[s[0]] = bool(ok(s[0]))
+                if first[s[0]] and ok(s) and lim.allows(s) and goes_on(s, s, lim, ok):
+                    return t_, s, relax
+        finally:
+            lim.relax = False
+    return None, None, False
+
+
+def ranged_abc(pipe, request, head, targets, floor, seed, log=print, rng=None):
     """head に続けて、楽譜全体を YuE2 に書かせる。参考曲がある区切りの歌の音だけ、高さの枠の中で選ばせる。(楽譜, 書いたトークン, 選び直した数)"""
     import time
     import torch
@@ -862,7 +1108,14 @@ def ranged_abc(pipe, request, head, targets, floor, seed, log=print):
     sampling = pipe.generation_config.abc
     device = next(model.parameters()).device
     dtype = next(model.parameters()).dtype
-    lim = PitchLimiter(head, targets, floor)
+    lim = PitchLimiter(head, targets, floor, rng=rng)
+    import speed_frame
+    grid = "M:4/4\n" in head and "L:1/32\n" in head
+
+    def form_ok(c):   # 音を絞ったときに、意味のない長さや記号へ逃げさせない（section_keys.write と同じ決まり。2027-01-01）
+        t = text + c
+        i = t.rfind("\n% ", 0, max(0, len(text) - 1)) + 1 if "\n% " in t else -1
+        return not grid or i < 0 or speed_frame.readable(t[i:])
     prefix = token_prefixes(request, tok) + tok.encode(head)
     cfg = model.config
     cache = StaticKVCache(num_layers=cfg.num_hidden_layers, batch_size=1, num_kv_heads=cfg.num_key_value_heads,
@@ -880,30 +1133,23 @@ def ranged_abc(pipe, request, head, targets, floor, seed, log=print):
                 if not torch.isfinite(scores).any():
                     break
                 t_ = int(torch.multinomial(scores.softmax(-1), 1, generator=gen).item())
-                if t_ == ABC_END:
+                if t_ == ABC_END and lim.rules.can_end():
                     tid, s = t_, ""
                     break
+                if t_ == ABC_END:   # 音をつないだまま終わらせない
+                    scores[..., t_] = -torch.inf
+                    continue
                 cand = tok.decode([t_])
-                if lim.allows(cand):
+                if form_ok(cand) and lim.allows(cand) and goes_on(cand, cand, lim, form_ok):
                     tid, s = t_, cand
                     break
                 scores[..., t_] = -torch.inf
                 rejected += 1
             if tid is None:
                 # 50 回続けて外れたら、確率の高い順に枠に合う一番上の候補を使う。それもなければ真ん中の枠だけ外す（音域の枠は守る）
-                order = torch.argsort(raw, descending=True)[:20000].tolist()
-                for relax in (False, True):
-                    lim.relax = relax
-                    for t_ in order:
-                        if t_ == ABC_END:
-                            continue
-                        cand = tok.decode([t_])
-                        if cand and lim.allows(cand):
-                            tid, s = t_, cand
-                            break
-                    if tid is not None:
-                        relaxed += int(relax)
-                        break
+                tid, s, relax = next_allowed(raw, lim, form_ok, ABC_END, tok.decode)
+                relaxed += int(relax)
+                lim.relax = relax
                 if tid is None:
                     lim.relax = False
                     log("高さの枠の中で書ける続きが見つからず、楽譜を途中で止めました")

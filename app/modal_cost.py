@@ -24,10 +24,12 @@ import sys
 import time
 from datetime import date, datetime, timedelta
 
+import store
+
 APP = os.path.dirname(os.path.abspath(__file__))
 LOGS = os.path.join(APP, "_logs")
-RECORDS = os.path.join(LOGS, "modal_cost_records.jsonl")   # 1 行 = 1 回
-MODAL = os.path.join(os.path.dirname(APP), ".venv311", "bin", "modal")
+RECORDS = store.place("settings", "modal_cost_records.jsonl", os.path.join(LOGS, "modal_cost_records.jsonl"))   # 1 行 = 1 回
+MODAL = os.path.join(os.path.dirname(sys.executable), "modal")   # 今動いている Python と同じ所
 
 GPU_USD_PER_SEC = 0.000542    # L40S（Modal の料金表 2026-11-28。worker/modal_yue2.py の GPU）
 OTHER_FACTOR = 1.05           # GPU のほかの CPU・メモリ・通信の分（11 月の明細で GPU の約 5%）

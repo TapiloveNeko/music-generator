@@ -13,7 +13,7 @@ import numpy as np
 import soundfile as sf
 
 MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
-MODEL_DIR = os.path.expanduser("~/.cache/audio-separator-models")
+MODEL_DIR = os.environ.get("MG_MODEL_DIR") or os.path.expanduser("~/.cache/audio-separator-models")
 SEP_SR = 44100   # BS-RoFormer が出す音の細かさ（2026-11-23: 曲は 48kHz。そろえずに重ねて時刻がずれた）
 _sep = None
 

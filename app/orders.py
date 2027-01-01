@@ -10,8 +10,6 @@
 import re
 
 SECTION = r"(?:イントロ|[AＡaBＢbCＣcDＤd]\s*メロ|大サビ|ラスサビ|落ちサビ|サビ|間奏|アウトロ|ソロ|ブリッジ)"
-SECTION_EN = [(r"[AＡa]\s*メロ", "in the verses"), (r"[BＢb]\s*メロ", "in the pre-choruses"), (r"大サビ|ラスサビ|落ちサビ", "in the final chorus"),
-              (r"サビ", "in the choruses"), (r"[CＣcDＤd]\s*メロ|ブリッジ", "in the bridge")]
 NOT = r"(?:じゃな|ではな|でな|にしな|にはしな|しな|せず|なし|無し|抜き|ぬき|入れな|いれな|使わな|つかわな|いらな|要らな|不要|禁止|以外|やめ)"
 FAST, SLOW = "fast-paced singing with dense lyrics", "slow unhurried singing"
 MALE, FEMALE = "male vocals", "female vocals"
@@ -71,25 +69,132 @@ def find_length(cl):
     return got[0] if got else None
 
 
-def speed_plan(speed):
-    """{区切り: "fast" | "slow"}（worker/speed_frame.py の枠をかける区切り）。場所が書かれていなければ、早口は A メロ、ゆったりは歌のある区切り全部。
-    （早口の市販曲も、全部の区切りが早口ではない。README「歌の早口度合い」）"""
-    where = {"in the verses": "verse", "in the pre-choruses": "pre-chorus", "in the choruses": "chorus", "in the bridge": "bridge"}
-    out = {}
-    if "in the final chorus" in speed:   # 「ラスサビ」は「サビ」としても読まれるので外す
-        speed = {k: v for k, v in speed.items() if k != "in the choruses"}
-    if speed.get("") == SLOW:
-        out = {n: "slow" for n in where.values()}
-    elif speed.get("") == FAST:
-        out = {"verse": "fast"}
-    for w, en in speed.items():
-        if w in where:   # 「ラスサビだけ」は、サビを 1 つだけ変えられないので、枠はかけずに言葉だけで伝える
-            out[where[w]] = "fast" if en == FAST else "slow"
+# ---------- 「1番のAメロ」「2番と3番のサビ」の読み取り（音域・キー・速さで共通。2027-01-01） ----------
+PART = [(r"イントロ", "intro"), (r"[AＡaａ]\s*メロ", "verse"), (r"[BＢbｂ]\s*メロ", "pre-chorus"), (r"サビ", "chorus"),
+        (r"(?:[CＣcｃDＤdｄ]\s*メロ|ブリッジ)", "bridge"), (r"(?:間奏|(?:ギター)?ソロ)", "interlude"), (r"(?:アウトロ|エンディング)", "outro")]
+SUNG = ("verse", "pre-chorus", "chorus", "bridge")
+_N = r"[1-9一二三四五六七八九]"
+_NO = r"(?:" + _N + r"(?:\s*[・,、と]\s*" + _N + r")*\s*(?:番目|番|回目|つ目|度目))"
+NOS = r"(?:(?:" + _NO + r"(?:\s*(?:と|や|・|、|,|＆|&)?\s*" + _NO + r")*|最初|最後)\s*の?\s*)"
+ITEM = r"(?:(?:" + NOS + r"|大|ラス|落ち)?(?:" + "|".join(p for p, _ in PART) + r"))"
+SEP = r"(?:\s*(?:と|や|も|・|、|,|，|/|／|＆|&|\+|＋)\s*)"
+LIST = ITEM + r"(?:" + SEP + ITEM + r")*"
+ONLY_WORD = r"(?:だけ|のみ)"
+
+
+def places(text):
+    """区切りの並び（LIST に合う文）を [(区切り, 何番目か)] に（0 は全部の回）。
+    「1番のAメロとBメロ」は、Bメロも 1 番。番号が先に付くのは「と・や・・」でつながった所までで、「、」「も」の後ろには付けない"""
+    text = norm(text)
+    out, before, end = [], [], 0
+    for m in re.finditer(ITEM, text):
+        t = m.group(0)
+        if re.search(r"大サビ|ラスサビ|落ちサビ|最後", t):
+            raise OrderError(f"「{t}」は、「3回目のサビ」のように何回目かで書いてください")
+        part = next(p for r_, p in PART if re.search(r_, t))
+        nos = numbers(t) or ([1] if "最初" in t else [])
+        if not nos and before and re.fullmatch(r"\s*(?:と|や|・|/|／|＆|&|\+|＋)\s*", text[end:m.start()]) and part not in [p for p, _ in out]:
+            nos = before
+        before, end = nos, m.end()
+        out += [(part, n) for n in nos or [0] if (part, n) not in out]
     return out
 
 
-def read(text):
-    """頼んだ文から、決まった英語で入れる指示を読み取る。{"clauses": [...], "length": 秒か None, "fixed": [(日本語, 英語)]}"""
+def joined(text):
+    """「、」で切れた区切りの並び（「1番のAメロ、2番のAメロを早口で」）を、後ろの文とつないだ clauses"""
+    out, hold = [], ""
+    for c in clauses(text):
+        if re.fullmatch(r"(?:" + LIST + r"|" + NOS + r")\s*(?:" + ONLY_WORD + r"|は|を|も|の)*", c):
+            hold += c + ("、" if re.search(r"(?:メロ|サビ|ブリッジ|間奏|ソロ|ロ|グ|番|目)$", c) else "")
+            continue
+        out.append(hold + c)
+        hold = ""
+    return out + ([hold] if hold else [])
+
+
+def numbers(text):
+    return [int(n) if n.isdigit() else KANJI[n] for x in re.findall(_NO, text) for n in re.findall(_N, x)]
+
+
+SUBJECT = re.compile(r"[\s・\-]*(" + LIST + r")\s*(?:[（(][^）)]*[）)])?\s*:")   # 箇条書きの頭の「・1番のAメロ: 」
+SAME = re.compile(r"(" + LIST + r"|" + NOS + r")\s*(?:と同じ(?:くらい|ぐらい)?[のに]?|に(?:合わせ|あわせ)(?:た|て|る)?|みたいな|のような)\s*[（(]?\s*$")
+
+
+def where(text, subject=()):
+    """text の中で、最後に書かれた区切りの並び。なければ None。「サビ以外」は、ほかの歌のある区切り。
+    subject: 箇条書きの頭に書かれた区切り。中で「1番も」とだけ書かれていれば、その区切りの 1 番。
+    「1番は2番と同じ早口」は、比べる相手も早口なので、両方"""
+    same = SAME.search(text)
+    if same:
+        mine = where(text[:same.start()], subject) or list(subject)
+        ref = where(same.group(1), mine)   # 「1番のAメロも2番と同じ」の 2 番は、Aメロの 2 番
+        mine = mine or [(p, 0) for p, _ in ref]
+        return list(dict.fromkeys(mine + ref))
+    ms = list(re.finditer(LIST, text))
+    if not ms:
+        if re.search(_NO, text) and subject:
+            return [(p, n) for p in dict.fromkeys(p for p, _ in subject) for n in numbers(text)]
+        if re.search(_NO, text):
+            raise OrderError(f"「{re.findall(_NO, text)[-1]}」だけでは、どの区切りか決められません。「1番のAメロ」のように書いてください")
+        return None
+    got = places(ms[-1].group(0))
+    if re.match(r"\s*の?\s*(?:以外|ほか|他)", text[ms[-1].end():]):
+        if any(n for _, n in got):
+            raise OrderError("「以外」ではなく、変える区切りの方を書いてください（例:「2番のAメロだけ早口」）")
+        got = [(p, 0) for p in SUNG if p not in [q for q, _ in got]]
+    return got
+
+
+ORDINAL = ("", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth")
+def place_en(part, no):
+    return f"in the {ORDINAL[no]} {part}" if no else "in the bridge" if part == "bridge" else f"in the {part}" + ("s" if part == "verse" else "es")
+
+
+ONLY = re.compile(r"(" + LIST + r")\s*(?:の\s*" + r"(?:音域|音程|歌の高さ|声の高さ|高さ)" + r")?\s*" + ONLY_WORD + r"([^、,]*)")
+_PITCH = r"(?:音域|音程|歌の高さ|声の高さ|高さ)"
+
+
+def speeds(text):
+    """早口・ゆったりの指示 {(区切り, 何番目か) か None（場所が書かれていない）か "last"（ラスサビ。言葉だけで伝える）: FAST | SLOW}"""
+    out = {}
+    rows = []   # [(文, 箇条書きの頭の区切り)]
+    for line in norm(text).split("\n"):
+        top = SUBJECT.match(line)
+        top = None if top and re.search(r"大サビ|ラスサビ|落ちサビ|最後", top.group(1)) else top
+        rows += [(c, places(top.group(1)) if top else ()) for c in joined(line[top.end():] if top else line)]
+    for c, subject in rows:
+        done = 0
+        for m in re.finditer(r"早口|ゆったり|ゆっくり", c):
+            en, rest = FAST if m.group(0) == "早口" else SLOW, c[m.end():]
+            if re.match(r".{0,4}" + NOT + r"|(?:すぎ|過ぎ)", rest):
+                continue
+            # ゆったりは、歌い方の話だけ（「ゆったりした雰囲気」「ゆっくり始まる」などは、下の番号ごとの確認で見る）
+            if en == SLOW and not re.match(r"(?:と|に|め|めに|した|とした|な)?\s*(?:$|歌|唄|うた|ボーカル|ヴォーカル|した?歌|で$|、" + (r"|で(?!き)" if re.search(LIST, c[done:m.start()]) else "") + r")", rest):
+                continue
+            head, done = c[done:m.start()], m.end()
+            last = re.findall(LIST, head)
+            at = ["last"] if last and re.fullmatch(r"大サビ|ラスサビ|落ちサビ|最後のサビ", last[-1]) else where(head, subject) or list(subject) or [None]
+            if any(isinstance(w, tuple) and w[0] not in SUNG for w in at):
+                raise OrderError("早口・ゆったりにする区切りは、Aメロ・Bメロ・サビ・Cメロから選んでください")
+            for w in at:
+                if out.get(w, en) != en:
+                    raise OrderError("同じ所に「早口」と「ゆったり」の両方が書かれています。どちらかにするか、「Aメロは早口、サビはゆったり」のように分けて書いてください")
+                out[w] = en
+    return out
+
+
+def speed_plan(speed):
+    """{区切り: "fast" | "slow"}（worker/speed_frame.py の枠をかける区切り。"verse:1" は 1 番目だけ）。場所が書かれていなければ、早口は A メロ、ゆったりは歌のある区切り全部。
+    （早口の市販曲も、全部の区切りが早口ではない。README「歌の早口度合い」）"""
+    out = {n: "slow" for n in SUNG} if speed.get(None) == SLOW else {"verse": "fast"} if speed.get(None) == FAST else {}
+    for w, en in sorted(((w, en) for w, en in speed.items() if isinstance(w, tuple)), key=lambda x: x[0][1] > 0):
+        if not w[1] or out.get(w[0]) != ("fast" if en == FAST else "slow"):
+            out[w[0] + (f":{w[1]}" if w[1] else "")] = "fast" if en == FAST else "slow"
+    return out   # 「ラスサビだけ」は、何回目か決まらないので、枠はかけずに言葉だけで伝える
+
+
+def read(text, full=None):
+    """頼んだ文から、決まった英語で入れる指示を読み取る。full: キーと BPM を取り除く前の文。{"clauses": [...], "length": 秒か None, "fixed": [(日本語, 英語)]}"""
     cl = clauses(text)
     fixed = []
 
@@ -99,22 +204,11 @@ def read(text):
     sec = find_length(cl)
     if sec:
         add(f"長さ {sec // 60}分" + (f"{sec % 60}秒" if sec % 60 else ""), length_text(sec))
-    speed = {}   # どこを → 早口か、ゆったりか
+    # キーの言葉を取り除いた文では「1番のサビだけA♭メジャーで早口」の場所も消えるので、速さと音域は元の文（full）から読む
+    speed = speeds(full or text)
+    for w, en in speed.items():
+        add("早口" if en == FAST else "ゆったり", (en + " " + ("" if w is None else "in the final chorus" if w == "last" else place_en(*w))).strip())
     for c in cl:
-        for word, en, ja in ((r"早口", FAST, "早口"), (r"ゆったり|ゆっくり", SLOW, "ゆったり")):
-            for m in re.finditer(word, c):
-                rest = c[m.end():]
-                if re.match(r".{0,4}" + NOT, rest):
-                    continue
-                # ゆったりは、歌い方の話だけ（「ゆったりした雰囲気」「ゆっくり始まる」などは、下の番号ごとの確認で見る）
-                if en == SLOW and not re.match(r"(?:と|に|め|めに|した|とした|な)?\s*(?:$|歌|唄|うた|ボーカル|ヴォーカル|した?歌|で$)", rest):
-                    continue
-                wh = [e for p, e in SECTION_EN if re.search(p, c[:m.start()])]
-                for w in wh or [""]:
-                    if speed.get(w, en) != en:
-                        raise OrderError("同じ所に「早口」と「ゆったり」の両方が書かれています。どちらかにするか、「Aメロは早口、サビはゆったり」のように分けて書いてください")
-                    speed[w] = en
-                    add(ja, (en + " " + w).strip())
         for m in re.finditer(r"(男女|男性|女性|男声|女声|男の人|女の人)[^、]{0,4}?(?:ボーカル|ヴォーカル|歌|声|ツイン|デュエット)|(男声|女声)", c):
             if re.match(r".{0,4}" + NOT, c[m.end():]):
                 continue
@@ -129,7 +223,27 @@ def read(text):
                 if not re.match(r"(?:[とや・&＆][^とや・&＆]{1,10}?)*?[^とや・&＆]{0,6}?" + NOT, c[m.end():]):
                     add(re.sub(r"\s", "", m.group(0)), en)
             left = re.sub(p, lambda m: "□" * len(m.group(0)), left)
-    return {"clauses": cl, "length": sec, "fixed": fixed, "speed": speed_plan(speed)}
+    return {"clauses": cl, "length": sec, "fixed": fixed, "speed": speed_plan(speed), "range_only": range_only(full or text)}
+
+
+def range_only(text):
+    """「1番のAメロだけ参考曲の音域に合わせて」のように、歌の高さを合わせる区切りを選んだ指示。[{"part", "no"}]（no 0 は全部の回）。なければ None"""
+    out = []
+    for s in re.split(r"[。\n!！]", norm(text)):
+        if not re.search(_PITCH, s) or not re.search(r"参考|合わせ|あわせ|同じ|そろえ|揃え", s):
+            continue
+        for m in ONLY.finditer(s):
+            rest = m.group(2).strip()
+            if rest and not re.search(_PITCH + r"|参考|合わせ|あわせ|同じ|そろえ|揃え", rest):
+                continue   # 「Aメロだけ早口で」など、高さの話ではない
+            if re.search(r"(?:合わせ|あわせ|そろえ|揃え)(?:なく|ない|ず)", s[m.start():]):
+                raise OrderError("音域を合わせない区切りではなく、合わせる区切りの方を書いてください（例:「AメロとBメロだけ参考曲の音域に合わせて」）")
+            for part, no in places(m.group(1)):
+                if part not in SUNG:
+                    raise OrderError("歌の高さを参考曲に合わせる区切りは、Aメロ・Bメロ・サビ・Cメロから選んでください")
+                if {"part": part, "no": no} not in out:
+                    out.append({"part": part, "no": no})
+    return out or None
 
 
 def has(style, phrase):

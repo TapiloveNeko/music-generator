@@ -12,7 +12,7 @@ import random
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SEP_APP = os.path.expanduser("~/Downloads/music-separator/backend/app")
+SEP_APP = os.environ.get("MG_SEPARATOR_APP") or os.path.expanduser("~/Downloads/music-separator/backend/app")
 
 
 def main(src, out):

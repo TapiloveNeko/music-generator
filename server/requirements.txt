@@ -1,0 +1,25 @@
+# サーバー（Hugging Face）で動かすときの部品。版は Mac（.venv311）で確かめたものと同じにする。torch だけは GPU なし用を先に入れる（server/install.sh）
+fastapi==0.162.2
+starlette==1.10.0
+uvicorn==0.54.0
+pydantic==2.14.3
+jsonschema==4.26.0
+huggingface_hub==0.36.2
+modal==1.6.4
+kaggle==2.2.5
+pillow==13.0.0
+numpy==2.4.6
+scipy==1.17.1
+soundfile==0.14.0
+soxr==1.1.0
+librosa==0.11.0
+numba==0.68.1
+scikit-learn==1.9.1
+julius==0.2.8
+pydub==0.25.1
+essentia==2.1b6.dev1389
+audio-separator==0.48.0
+onnxruntime==1.31.1
+transformers==4.46.3
+demucs==4.0.1
+setuptools<81

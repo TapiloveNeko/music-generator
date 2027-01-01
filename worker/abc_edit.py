@@ -528,14 +528,14 @@ def apply_moves(abc, move):
 RANGE_OK = 2   # 区切りの中心が参考曲から何半音以内なら「合った」とするか
 
 
-def range_report(abc, targets):
+def range_report(abc, targets, want=None):
     """YuE2 が書いた楽譜を書き換えずに、区切りの名前ごとの歌の中心と最低音を測る（range_ok・range_score で使う形）。
     2026-12-02: 楽譜の高さをアプリが動かす fit_range の代わりに、測って、合わなければ YuE2 に書き直させる"""
     secs = sections(abc)
     v = _vocal_by_section(abc)
     report = []
     for name, target in targets.items():
-        ins = [s[0] for s in secs if s[1] == name and s[0] in v]
+        ins = [s[0] for s in secs if s[1] == name and s[0] in v and (want is None or want(s[0]))]   # want: 高さを合わせる区切りか（番号で聞く）
         if not ins:
             continue
         report.append({"区切り": name, "中心": [_median([p for _, p in v[i]]) for i in ins], "参考の中心": target,

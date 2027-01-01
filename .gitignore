@@ -12,6 +12,7 @@ app/state.json
 app/llm_key.json
 app/gemini_key.json
 app/ai_choice.json
+app/trial_log.json
 __pycache__/
 *.pyc
 .DS_Store

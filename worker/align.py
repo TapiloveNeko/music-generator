@@ -393,7 +393,8 @@ def snap_to_voice(chars, gaps):
 # 最初から最後まで順番どおりに当てはめる。全部の音に必ず時間が付き、順番も崩れない
 CTC_MODEL = "MahmoudAshraf/mms-300m-1130-forced-aligner"
 SILENT_PENALTY = 30.0  # 歌っていない所で、歌詞の音（と歌詞にない声）を当てはめるときの減点
-FILLER_PENALTY = 2.0   # 行の間で、歌詞にない声を飛ばすときの減点（小さいほど飛ばしやすい）
+HOLD_PENALTY = 0.3     # 1 つの行の中で、次の音が出るまで待つときの減点（0.02 秒ごと）。行と行の間で待つのは減点なし
+FILLER_PENALTY = 1.0   # 行の間で、歌詞にない声を飛ばすときの減点（小さいほど飛ばしやすい）
 _ctc = None
 
 
@@ -738,7 +739,7 @@ def ctc_emissions(v16k):
     return np.where(use_short[:, None], e_short, e_long), tok
 
 
-def ctc_force_align(em, tokens, blank=0, breaks=(), filler_penalty=2.0, score=None):
+def ctc_force_align(em, tokens, blank=0, breaks=(), filler_penalty=2.0, score=None, hold=0.0):
     """CTC の強制アライメント（ビタビ）。各音（tokens の各要素）が最初に出たフレームの番号を返す。
     tokens の -1 は、読めない言葉の枠（声のある所なら、どんな音でも当てはめてよい）。
     breaks: 行の切れ目（その番号の音の前）。切れ目では、歌詞にない声や間奏を、どの音にも当てはめずに飛ばせる
@@ -761,6 +762,12 @@ def ctc_force_align(em, tokens, blank=0, breaks=(), filler_penalty=2.0, score=No
     # 曲の最初（1 行目の前）と最後（最終行のあと）でも、前奏・後奏の声やノイズを飛ばせるようにする
     # （2026-11-14: 曲6 で、1 行目の言葉を前奏の 3.6〜28.5 秒に引き伸ばして置いていた）
     filler[0] = filler[S - 1] = True
+    # 1 つの行は続けて歌うので、行の中で音と音の間が空くほど減点する（hold。0 なら減点なし）。行の切れ目（filler）では減点しない
+    # （2027-01-01: Deep Night Dive で、1 行目の頭の 1 音だけを前奏の雑音（1.24 秒。続きは 16.1 秒）に置いて、歌う前から「Midnight」が光り、
+    #   2 番の「Flashback 記憶の」を、歌詞にないサビの繰り返し（51〜70 秒）に散らして置いていた）
+    wait = np.zeros(S)
+    wait[2:-1:2] = hold
+    wait[filler | wild] = 0.0
     best_any = em.max(axis=1) - filler_penalty   # 飛ばすときの点数（一番それらしい音の点数から少し引く）
     # 読めない言葉の枠は、声のある所だけに当てはめる（空白（声なし）以外で一番それらしい音の点数から少し引く）。
     # 無音の減点（silent）は空白以外の音に付いているので、歌っていない所は吸い込まない
@@ -804,7 +811,7 @@ def ctc_force_align(em, tokens, blank=0, breaks=(), filler_penalty=2.0, score=No
         prev2 = np.where(skip_ok, np.concatenate(([NEG, NEG], dp[:-2])), NEG)
         best = np.maximum(np.maximum(stay, prev1), prev2)
         back[t] = np.where(best == stay, 0, np.where(best == prev1, 1, 2))
-        emit = em[t, lab]
+        emit = em[t, lab] - wait
         emit = np.where(filler, np.maximum(emit, best_any[t]), emit)
         emit = np.where(wild, best_voice[t], emit)
         emit = np.where(chain | tail_last, best_chain[t], emit)
@@ -868,7 +875,7 @@ def ctc_align(v16k, items, em=None, vocab=None, silent=None):
             i, j = int(a / sec_per_frame) + 2, int(b / sec_per_frame) - 2   # 端の 0.04 秒は残す
             if j > i:
                 em[i:j, ~keep] -= SILENT_PENALTY
-    first = ctc_force_align(em, tokens, blank, breaks, FILLER_PENALTY)
+    first = ctc_force_align(em, tokens, blank, breaks, FILLER_PENALTY, hold=HOLD_PENALTY)
     done = set()
     for (li, ui), f in zip(owner, first):
         if (li, ui) in done or f is None:
@@ -1675,7 +1682,7 @@ def align(wav_path, lyrics, abc=None):
                 # 文字ごとに音がはっきり聞こえる所へ動かす → 無音の中の言葉を出す → 行の最後の言葉を戻す
                 # （行の端を直す処理 fix_line_edges は、5 曲で行の歌い出しを悪くしたので使わない）
                 lines_out, debug = refine(items, sections, sec_of, lines_out, v16, em, vocab)
-                return {"lines": lines_out, "match_rate": round(rate, 3), "method": "ctc26", "debug": debug}
+                return {"lines": lines_out, "match_rate": round(rate, 3), "method": "ctc27", "debug": debug}
             for _, units in items:
                 for u in units:
                     u["t"] = None

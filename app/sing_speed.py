@@ -118,14 +118,18 @@ def _phrases(units):
     return [p for p in out + [cur] if p]
 
 
-def measure(timing):
-    """lyric_timing → {"parts": [{"name", "speed", "label"}...], "total": {...}}。測れなければ None"""
+def measure(timing, each=False):
+    """lyric_timing → {"parts": [{"name", "speed", "label"}...], "total": {...}}。測れなければ None。
+    each: 同じ種類をまとめずに、1 番・2 番…を分けて測る（parts に "no"。1 始まり）"""
     if WORKER not in sys.path:
         sys.path.insert(0, WORKER)
-    sums, bad, part, prev_end = {}, {}, None, 0.0
+    sums, bad, part, prev_end, seen = {}, {}, None, 0.0, {}
     for ln in timing or []:
         if ln.get("tag"):
             part = part_of(ln["tag"])
+            if each:
+                seen[part] = seen.get(part, 0) + 1
+                part = (part, seen[part])
             continue
         for ph in _phrases(ln.get("units") or []):
             s = _starts(ph)
@@ -162,6 +166,9 @@ def measure(timing):
 
     def row(name, n, d):
         return {"name": name, "speed": round(n / d, 1), "label": label(n / d)}
+    if each:
+        return {"parts": [dict({"name": k[0], "speed": None, "label": "測れませんでした"} if k in ng else row(k[0], *sums[k]), no=k[1])
+                          for k in sorted({*sums, *ng} - {None}, key=lambda k: (str(k[0]), k[1])) if k[0]]}
     # 測れなかった区切りは speed が None。全体の数にも入れない
     return {"parts": [{"name": k, "speed": None, "label": "測れませんでした"} if k in ng else row(k, *sums[k]) for k in ORDER if k in sums or k in ng],
             "total": row("全体", sum(v[0] for v in good), sum(v[1] for v in good))}
