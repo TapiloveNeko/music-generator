@@ -386,7 +386,7 @@ cd ~/Downloads/music-generator
 - 途中で 3 秒以上声が止まる行は、休みの前後で分けた（「anamnesis」の 1 番 Aメロの 2 行）。「ライメイ!ブルートレイン」の 1 番 Aメロの「駆け抜けるタイムマシン」は、途中に約 4 秒の間が空いて出たので外した。
 - 上の試験の YuE2 の曲は、0.8 秒以上の空きを全部除く別の計算で測ったので、この表とは少しずれることがある。
 
-データの場所: `~/.cache/music-verify/speedtest/zenbu/`。one.py が 1 曲を測る処理、final.py が表を作る計算（丸める前の数値も出る）、曲ごとの .json が 1 文字ずつの時刻。歌詞の読みは 1 つ上の曲ごとのフォルダの kana.txt。
+データの場所: `~/.cache/music-verify/speedtest/zenbu/`。one.py が 1 曲を測る処理、final.py が表を作る計算（丸める前の数値も出る）、曲ごとの .json が 1 文字ずつの時刻。歌詞の読みは 1 つ上の曲ごとのフォルダの kana.txt。（このデータは 2027-01-02 に消した）
 
 ### アプリでの判定（ゆっくり・普通・早口。2026-12-25 にアプリへ入れた）
 
@@ -420,7 +420,7 @@ cd ~/Downloads/music-generator
 - 書き方による差はない（差は全部、たまたま出る範囲）。5 分と頼んでも 2 分と頼んでも同じ。
 - 歌詞の区切りを増やすと延びる: 「five-minute song, 5:00 long」に加えて間奏とサビを 1 つずつ足すと、真ん中 4:18、10 回中 3 回が 5 分前後（足さないと 10 回中 0 回、真ん中 3:45）。
 - 試した範囲: 1 つの曲調・1 つの BPM だけ。指示の強さ（cfg_scale）を上げた場合は試していない。
-- データ: ~/.cache/music-verify/speedtest/（早口などの曲は fast・slow・min4・min5、長さは word_out.json・len_out.json、流したプログラムは worker/modal_word.py・modal_len.py）。Modal の料金は全部で約 8.2 ドル。
+- データ: ~/.cache/music-verify/speedtest/（早口などの曲は fast・slow・min4・min5、長さは word_out.json・len_out.json、流したプログラムは worker/modal_word.py・modal_len.py）。Modal の料金は全部で約 8.2 ドル。（このデータは 2027-01-02 に消した）
 
 ## 早口・ゆったりを守らせる仕組み（2026-12-25 に入れて、10 曲で確かめた）
 
@@ -450,7 +450,7 @@ cd ~/Downloads/music-generator
 - ゆったりの 5 曲は、曲全体では 4 曲が 3 未満だが、A メロだけを見ると 3 曲が 3 以上（3.6・3.4・3.1）。
 - キーと BPM の合格: 早口は 3 曲とも、ゆったりは 5 曲中 3 曲（1 曲はキー、1 曲は BPM が 62 と判定された）。アプリでは不合格なら作り直す。
 - 試した曲調・BPM は 1 つだけ。Modal の料金は約 1.7 ドル（ログの時間からの計算）。
-- データ: ~/.cache/music-verify/speedtest/frame/（fast・slow に依頼と曲、sp.py が速さの表、al.py が不合格の曲の時刻合わせ）
+- データ: ~/.cache/music-verify/speedtest/frame/（fast・slow に依頼と曲、sp.py が速さの表、al.py が不合格の曲の時刻合わせ）（このデータは 2027-01-02 に消した）
 
 ### 早口・普通・ゆっくりを頼んだとき、何回で成功して、Modal が何ドルかかるか（2026-12-25）
 
@@ -533,7 +533,7 @@ cd ~/Downloads/music-generator
 - 楽譜は 10 曲とも条件を通った（1 曲 95〜136 秒）。歌は 1 曲 1 回、作り直しなし。
 - 試したのはキー 1 組・曲調 1 つ・BPM 125 だけ。伴奏の転調は測っていない。聞いて自然かは未確認。
 - 最初のキーの表示を区切りごとに差し替える方法は、`Abm` で 10 曲中 0 曲、`G#m` で 10 曲とも楽譜が転調。ただし 1 番の B メロの歌がほとんど書かれないので使わない。
-- コード: speedtest/worker/ の pick.py・modal_pick.py（楽譜）・modal_keysongx.py（歌）・finalcheck.py（判定）。結果: pick_a.json・pick_b.json・songpick/。1 だけの方は modal_key5.py・modal_keysong5.py・keysong5/。
+- コード: speedtest/worker/ の pick.py・modal_pick.py（楽譜）・modal_keysongx.py（歌）・finalcheck.py（判定）。結果: pick_a.json・pick_b.json・songpick/。1 だけの方は modal_key5.py・modal_keysong5.py・keysong5/。（このデータは 2027-01-02 に消した）
 
 ### ここから下は、`Abm` と書いていた時の記録（結論は上のとおり）
 
@@ -569,7 +569,7 @@ cd ~/Downloads/music-generator
 - コード: spell.py（書き方の変換。`easy` が最後の形）・keystep.py・modal_keystep.py・modal_keysong3.py・modal_keysong4.py。結果: kpilot/・keysong3/・keysong4/。料金はこの続きで 1.40 ドル、転調の試験全体で 2.54 ドル。
 - まだ分からないこと: ほかのキーの組み合わせ、聞いて自然か。
 - 言葉（曲調の文）だけで転調を頼む形は試していない。
-- 試験のコード: `~/.cache/music-verify/speedtest/worker/` の keychange.py・modal_key.py・modal_keysong.py。結果は key_out.json（1 つ目）・key_out2.json（2 つ目）・keysong/。Modal の料金はここまでで 1.14 ドル。
+- 試験のコード: `~/.cache/music-verify/speedtest/worker/` の keychange.py・modal_key.py・modal_keysong.py。結果は key_out.json（1 つ目）・key_out2.json（2 つ目）・keysong/。Modal の料金はここまでで 1.14 ドル。（このデータは 2027-01-02 に消した）
 
 ### 楽譜が 1 つも書けずに全滅する不具合（2027-01-01）
 - 症状: 早口＋参考曲の高さの作り直しで、A メロの 96・240 通りがほぼ全部「書き終わらない」（2 案 × 3 回のうち 5 回が楽譜の段階で失敗）。画面には「指定に合うものがありませんでした」と出ていたが、指定違いではなかった。
