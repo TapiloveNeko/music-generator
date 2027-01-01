@@ -731,6 +731,16 @@ def reject_text(x):
     return f"※{k}案目は、{each}{end}、棄却しました（理由: {why}）"
 
 
+KEEP_TRIES = 10   # 修正の各回の控え（_logs/…_tries）を残す数
+
+
+def prune_tries():
+    """修正の各回の控えは、新しい 10 回分だけ残す（2027-01-02 ユーザー。1 回 約24MB で増え続けていた）。完成した曲・文字の記録は消さない"""
+    old = sorted(d for d in os.listdir(LOGS) if re.fullmatch(r"\d{8}-\d{6}_.*_tries", d))[:-KEEP_TRIES] if os.path.isdir(LOGS) else []
+    for d in old:
+        shutil.rmtree(os.path.join(LOGS, d), ignore_errors=True)
+
+
 def take_edit(out_dir, folder):
     """修正の結果を取り込む。一部分だけの修正なら、元の曲（original.mp3）に差し替える"""
     res_path = os.path.join(out_dir, "edit_result.json")
@@ -744,6 +754,7 @@ def take_edit(out_dir, folder):
         if f.startswith("edit_try") and f.endswith((".json", ".mp3")):
             os.makedirs(keep, exist_ok=True)
             shutil.copy(os.path.join(out_dir, f), os.path.join(keep, f))
+    prune_tries()
     cases = res.get("cases") or [res]   # 作る案が 2 つ以上なら、案ごとの結果（worker/modal_yue2.py の merge_edit）
     for c in cases:
         if c.get("ok"):
