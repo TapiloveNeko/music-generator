@@ -1,0 +1,69 @@
+# サーバー（Hugging Face）に上げる形（曲分離AI ＋ 曲生成アプリ）が、最後まで組み立てられて動くかを、上げる前に GitHub のコンピューターで確かめる
+# 鍵は使わない（合言葉は試験用の使い捨て）。曲分離AI は GitHub の公開版を読むだけ
+name: space-test
+on:
+  workflow_dispatch:
+  push:
+    paths: ["server/**", ".github/workflows/space-test.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: space-test
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: 組み立て
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          mkdir -p ~/Downloads && git clone -q --depth 1 https://github.com/TapiloveNeko/music-separator.git ~/Downloads/music-separator
+          S=$(date +%s)
+          python3 server/make_space.py ${{ github.sha }} /tmp/Dockerfile
+          cp /tmp/Dockerfile ~/Downloads/music-separator/backend/Dockerfile
+          docker build -t app ~/Downloads/music-separator/backend
+          echo "::notice title=組み立て::$(( $(date +%s) - S )) 秒 / $(docker images app --format '{{.Size}}')"
+      - name: 起動（Hugging Face と同じ、root ではないユーザー・CPU 2 つ・メモリ 16GB）
+        run: |
+          docker run -d --name app --user 1000 --cpus 2 --memory 15g -p 7860:7860 -e MG_PASSWORD=test-only app
+          for i in $(seq 90); do curl -sf localhost:7860/health && break; sleep 2; done
+          curl -sf localhost:7860/health
+          for i in $(seq 90); do [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:7860/generator/version)" = 401 ] && break; sleep 2; done
+      - name: 合言葉と、曲生成アプリへの入口
+        run: |
+          U=localhost:7860/generator; A="Authorization: Bearer test-only"; code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+          [ "$(code $U/version)" = 401 ]
+          [ "$(code -H 'Authorization: Bearer wrong' $U/status)" = 401 ]
+          [ "$(code -X POST -H 'Content-Type: application/json' -d '{"accidentals":[]}' $U/acc_places)" = 401 ]
+          for p in version status capabilities store/state store/runs; do [ "$(code -H "$A" $U/$p)" = 200 ] || { echo "NG $p"; exit 1; }; done
+          curl -sf -X POST -H "$A" -H 'Content-Type: application/json' -d '{"accidentals":[]}' $U/acc_places
+          curl -s -D - -o /dev/null -X OPTIONS -H 'Origin: https://tapiloveneko.github.io' -H 'Access-Control-Request-Method: POST' -H 'Access-Control-Request-Headers: authorization,content-type' $U/status | tee /tmp/h
+          grep -qi '^access-control-allow-origin:' /tmp/h
+      - name: 部品と相談する AI の呼び出しソフト
+        run: |
+          docker exec app sh -c 'claude --version; codex --version; fc-list | grep -ci cjk'
+          docker exec -e HOME=/tmp/home app generator/.venv-server/bin/python -c "import modal, kaggle, essentia.standard, basic_pitch, beat_this, audio_separator; print('部品 ok')"
+      - name: 曲分離AI の分離と、曲生成アプリの曲の判定
+        run: |
+          sudo apt-get install -y -q ffmpeg > /dev/null
+          curl -sfL -o a.ogg https://librosa.org/data/audio/Kevin_MacLeod_-_Vibe_Ace.hq.ogg
+          curl -sfL -o v.ogg https://librosa.org/data/audio/198-209-0000.hq.ogg || cp a.ogg v.ogg
+          ffmpeg -loglevel error -y -stream_loop -1 -i a.ogg -stream_loop -1 -i v.ogg -filter_complex amix=inputs=2:duration=first -t 120 -ar 44100 t.wav
+          ID=$(curl -sf -F file=@t.wav localhost:7860/upload | python3 -c "import json,sys;print(json.load(sys.stdin)['job_id'])")
+          S=$(date +%s)
+          for i in $(seq 240); do
+            T=$(curl -sf localhost:7860/status/$ID | python3 -c "import json,sys;print(json.load(sys.stdin)['status'])")
+            [ "$T" = processing ] || break; sleep 5
+          done
+          echo "::notice title=曲分離AI（2分の曲）::$(( $(date +%s) - S )) 秒 / $T"; [ "$T" = completed ]
+          docker cp t.wav app:/tmp/t.wav; S=$(date +%s)
+          docker exec app sh -c '$MG_SEPARATOR_PY generator/worker/key_song.py /tmp/t.wav /tmp/k.json && head -c 400 /tmp/k.json'
+          echo "::notice title=曲生成アプリの判定（2分の曲）::$(( $(date +%s) - S )) 秒"
+      - name: 記録
+        if: always()
+        run: |
+          docker logs app 2>&1 | tail -80
+          G=$(docker exec app cat /sys/fs/cgroup/memory.peak || echo 0); echo "::notice title=メモリ::最大 $((G/1048576))MB"
+          M=$(docker logs app 2>&1 | grep -E "ませんでした|Error|Traceback|止まりました" | head -5 | tr '\n' '|'); echo "::notice title=気になる記録::${M:-なし}"
