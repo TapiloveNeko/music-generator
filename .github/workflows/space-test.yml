@@ -11,6 +11,15 @@ concurrency:
   group: space-test
   cancel-in-progress: true
 jobs:
+  parts:   # 曲生成アプリの部品だけを入れる（曲分離AI の組み立てを待たずに、失敗が早く分かる）
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          docker run --rm -v "$PWD:/app/generator" -w /app -e MG_MODEL_DIR=/tmp/m -e HF_HOME=/tmp/h -e TORCH_HOME=/tmp/t python:3.11-slim-bookworm sh -c \
+            'apt-get update -q && apt-get install -y -q ffmpeg git build-essential procps nodejs npm && npm install -g @anthropic-ai/claude-code @openai/codex && claude --version && codex --version && sh generator/server/install.sh' > /tmp/b.log 2>&1 \
+            || { sh server/tail.sh /tmp/b.log; exit 1; }
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -23,7 +32,7 @@ jobs:
           S=$(date +%s)
           python3 server/make_space.py ${{ github.sha }} /tmp/Dockerfile
           cp /tmp/Dockerfile ~/Downloads/music-separator/backend/Dockerfile
-          docker build -t app ~/Downloads/music-separator/backend
+          docker build --progress=plain -t app ~/Downloads/music-separator/backend > /tmp/b.log 2>&1 || { sh server/tail.sh /tmp/b.log; exit 1; }
           echo "::notice title=組み立て::$(( $(date +%s) - S )) 秒 / $(docker images app --format '{{.Size}}')"
       - name: 起動（Hugging Face と同じ、root ではないユーザー・CPU 2 つ・メモリ 16GB）
         run: |
