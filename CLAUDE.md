@@ -79,6 +79,10 @@
 - 修正での早口・ゆったり（2026-12-31）: 操作は pace（new_melody と一緒に使う）。AI が入れ忘れたら claude_bridge.add_pace が指示の文から足す。
 - 早口に要る歌詞の量（2027-01-01）: 1 行の音の数ではなく、区切り全体の音の数で見る（speed_frame.lyric_problems）。YuE2 が書いた A メロは 390 曲で 8 小節より短いものがなく、BPM125 なら 93 音ないと早口にならない。何回作っても届かない量（speed_frame.impossible）なら、相談・/edit・/generate・歌詞を書かせた後のどこでも、料金がかかる前に止めて理由を出す。小節の数の表は MIN_BARS・MAX_BARS。
 - 早口のやり直し方（2027-01-01）: 早口には小節が多すぎる案は書いている途中で捨てる（speed_frame.too_long。保存済みの楽譜で、枠に合う 15 区切りを誤って捨てた 0、合わない 798 のうち 766 を捨てた）。合う楽譜が書けずに落ちたら、次の回は 96 通りでなく 240 通り書かせる（MORE_ROUNDS）。キー・BPM の指定がない「早口」も、できた歌の速さは確かめて外れたら渡さない（job の speed_want）。
+- 公開（2027-01-02 から）: プログラムは https://github.com/TapiloveNeko/music-generator の main、画面はその gh-pages（app/index.html をそのまま置いたもの）= https://tapiloveneko.github.io/music-generator/ 、動かすのは曲分離AI と同じ Hugging Face の Space `TapiloveNeko/music-separator`。上げる前に必ず聞く。
+  - 上げ方: main に送る（.github/workflows/space-test.yml が組み立てと起動を試す）→ `python server/make_space.py 版の番号 出力先` で作った Dockerfile を Space に上げる → app/index.html を gh-pages に置く。
+  - **曲分離AI だけを上げ直すときも、この Dockerfile を使う**（曲分離AI の Dockerfile をそのまま上げると、曲生成アプリが消える）。
+  - 合言葉・鍵は Space の Secrets、曲の保存場所は非公開のデータセット `TapiloveNeko/music-generator-data`。
 - 「!」の外れ音の文（2027-01-02 ユーザー「「限界」の中に「すぴいどげん」って単語はないだろ」）: 画面に出す直前に app/acc_text.py が、続いている同じ音を 1 つにまとめ、歌詞の字で書き直す。判定（worker/keyjudge.py。曲分離AI と同じファイル）と保存した曲は変えない。
 - 元のキーに戻った時刻は、戻ったあと最初に歌った所（keyjudge._mark_back の back。曲分離アプリと同じファイル）。区切りの終わりや、前のキーの最後の音の時刻で代用しない。
 - 「今回追加」「今回削除」は、行の書き方ではなく中身の言葉（歌詞は lyrics の操作どうし）で比べる。提案のすぐあとの「早く作れ」は AI の返事を待たずに始める。失敗したら一番下、できたら新しいセクションの頭を開く。
