@@ -11,15 +11,23 @@ concurrency:
   group: space-test
   cancel-in-progress: true
 jobs:
-  parts:   # 曲生成アプリの部品だけを入れる（曲分離AI の組み立てを待たずに、失敗が早く分かる）
+  parts:   # 曲生成アプリの部品だけを、分けて同時に入れる（曲分離AI の組み立てを待たずに、失敗が早く分かる）
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: node
+            run: apt-get install -y -q procps fonts-noto-cjk nodejs npm && node --version && npm install -g @anthropic-ai/claude-code @openai/codex && claude --version && codex --version
+          - name: python
+            run: apt-get install -y -q ffmpeg git build-essential && sh -x generator/server/install.sh
+    name: parts-${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
       - run: |
-          docker run --rm -v "$PWD:/app/generator" -w /app -e MG_MODEL_DIR=/tmp/m -e HF_HOME=/tmp/h -e TORCH_HOME=/tmp/t python:3.11-slim-bookworm sh -c \
-            'apt-get update -q && apt-get install -y -q ffmpeg git build-essential procps nodejs npm && npm install -g @anthropic-ai/claude-code @openai/codex && claude --version && codex --version && sh generator/server/install.sh' > /tmp/b.log 2>&1 \
-            || { sh server/tail.sh /tmp/b.log; exit 1; }
+          docker run --rm -v "$PWD:/app/generator" -w /app -e DEBIAN_FRONTEND=noninteractive -e MG_MODEL_DIR=/tmp/m -e HF_HOME=/tmp/h -e TORCH_HOME=/tmp/t python:3.11-slim-bookworm sh -c \
+            'apt-get update -q && ${{ matrix.run }}' > /tmp/b.log 2>&1 || { sh server/tail.sh /tmp/b.log; exit 1; }
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 90
