@@ -207,6 +207,11 @@
   @media (min-width: 768px) { .player .icon-btn:hover { color: #fff; } }
   @media (max-width: 600px) { .player .vol { display: none; } }
   a.btn-sub { color: #fff; }
+  .pw-back { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 1.6rem; background: rgba(0,0,0,.6); }
+  .pw-box { width: min(420px, 100%); display: flex; flex-direction: column; gap: 1.2rem; padding: 2.4rem; border-radius: 12px; background: #16213e; border: 1px solid rgba(255,255,255,.2); color: #fff; font-size: 1.6rem; }
+  .pw-box .field-err { margin: 0; } .pw-box .field-err:empty { display: none; }
+  .pw-row { display: flex; gap: .8rem; } .pw-row .btn-sub { flex-shrink: 0; margin: 0; }
+  .pw-row input { flex: 1; min-width: 0; font-size: 1.6rem; padding: 1rem 1.2rem; border-radius: 8px; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.3); color: #fff; }
   @media (min-width: 768px) { .song .del-song:hover { color: var(--danger); } }
   .tag { font-size: 1.1rem; padding: .1rem .8rem; border-radius: 9999px; border: 1px solid currentColor; }
   .tag.ok { color: var(--success); } .tag.ng { color: var(--danger); }
@@ -489,25 +494,40 @@
 <script>
 // ---------- サーバーに置いたとき（2026-12-28 ユーザー「スマホからリンクを開いて自分だけが使えるように」） ----------
 // 画面を GitHub Pages から開いたときだけ、呼び出し（"/status" など）をサーバーへ向け、合言葉を付ける。Mac で開いたときは何もしない。
-// 合言葉は app/online.py が確かめる。違うときは欄を出し、合ったら止まっていた呼び出しを続ける
+// 画面は合言葉なしで開ける。欄を出すのは、AI を使う操作（曲作り・相談・参考曲など、サーバーに頼む操作）をしたときと、保存した曲を見るとき（2027-01-02 ユーザー）。
+// 守っているのはサーバー側（app/online.py）。ここで欄を出さなくても、合言葉のない呼び出しはサーバーが全部断る
 const SERVER_URL = "https://tapiloveneko-music-separator.hf.space/generator";
 const SERVER = location.hostname.endsWith(".github.io") ? SERVER_URL : (window.MG_SERVER || "");
+const LOCK = {on: () => false, ask: async () => true};   // on: 合言葉をまだ入れていないか。ask: 欄を出す（入れたら true、閉じたら false）
 if (SERVER) {
   const PW_KEY = "music-gen:password", rawFetch = window.fetch.bind(window);
   let pw = "", asking = null;
   try { pw = localStorage.getItem(PW_KEY) || ""; } catch (e) {}
-  const askPassword = why => asking || (asking = new Promise(done => {
-    const box = document.createElement("form");
-    box.style.cssText = "position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1.2rem;padding:2.4rem;background:#16213e;color:#fff";
-    box.innerHTML = `<label for="pwIn" style="font-size:1.6rem">合言葉</label>
-      <input id="pwIn" type="password" autocomplete="current-password" style="width:min(320px,100%);font-size:1.6rem;padding:1rem 1.4rem;border-radius:10px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.3);color:#fff">
-      <div id="pwErr" class="field-err" style="margin:0"></div>
-      <button type="submit" class="btn-sub">開く</button>`;
+  const json = (o, status = 200) => new Response(JSON.stringify(o), {status, headers: {"Content-Type": "application/json"}});
+  const forget = () => { pw = ""; try { localStorage.removeItem(PW_KEY); } catch (e) {} if (runs.length) { runs = []; } renderList(); };
+  LOCK.on = () => !pw;
+  LOCK.ask = (why = "") => asking || (asking = new Promise(done => {
+    const back = document.activeElement, box = document.createElement("div");
+    box.className = "pw-back";
+    box.innerHTML = `<form class="pw-box" role="dialog" aria-modal="true" aria-labelledby="pwTitle">
+      <label id="pwTitle" for="pwIn">合言葉</label>
+      <div class="pw-row"><input id="pwIn" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button type="button" id="pwShow" class="btn-sub" aria-pressed="false">表示</button></div>
+      <div id="pwErr" class="field-err" role="alert"></div>
+      <div class="pw-row"><button type="submit" class="btn-sub">決定</button><button type="button" id="pwClose" class="btn-sub">閉じる</button></div></form>`;
     document.body.appendChild(box);
-    const err = box.querySelector("#pwErr"), inp = box.querySelector("#pwIn");
-    err.textContent = pw ? why : "";
+    const q = x => box.querySelector(x), inp = q("#pwIn"), err = q("#pwErr");
+    err.textContent = why;
     inp.focus();
-    box.onsubmit = async ev => {
+    const end = ok => { box.remove(); asking = null; if (back && back.focus) back.focus(); done(ok); };
+    q("#pwShow").onclick = () => {
+      const show = inp.type === "password";
+      inp.type = show ? "text" : "password"; q("#pwShow").textContent = show ? "隠す" : "表示"; q("#pwShow").setAttribute("aria-pressed", show);
+      inp.focus();
+    };
+    q("#pwClose").onclick = () => end(false);
+    box.addEventListener("keydown", e => { if (e.key === "Escape") { e.stopPropagation(); end(false); } });
+    q("form").onsubmit = async ev => {
       ev.preventDefault();
       const v = inp.value.trim();
       if (!v) { err.textContent = "合言葉を入れてください"; return; }
@@ -516,20 +536,31 @@ if (SERVER) {
         const res = await rawFetch(SERVER + "/version", {headers: {Authorization: "Bearer " + encodeURIComponent(v)}});
         if (!res.ok) { err.textContent = (await res.json().catch(() => ({}))).error || "サーバーの返事がおかしいです。少し待ってからもう一度押してください"; return; }
       } catch (e) { err.textContent = "サーバーにつながりませんでした。少し待ってからもう一度押してください"; return; }
+      if (!box.isConnected) return;   // 確かめている間に閉じた
       pw = encodeURIComponent(v);
       try { localStorage.setItem(PW_KEY, pw); } catch (e) {}
-      box.remove(); asking = null; done();
+      end(true);
+      loadLLM(); loadAiWrite(); updateHints(); bgmHints(); syncAndRender().then(poll);   // 開いたときに出せなかったもの（保存した曲・設定の状態）を出す
     };
   }));
+  // 合言葉なしで、自動で動く呼び出し（状態・曲の一覧など）への返事。欄は出さない
+  const idle = url => url === "/capabilities" ? rawFetch("capabilities.json") : url === "/status" ? json({running: false})
+    : url === "/runs" || url === "/store/runs" ? json([]) : Promise.reject(new Error("合言葉をまだ入れていません"));
   window.fetch = async (url, opt = {}) => {
     if (typeof url !== "string" || !url.startsWith("/")) return rawFetch(url, opt);
-    for (;;) {
+    const asks = (opt.method || "GET") !== "GET";
+    for (let why = "";;) {
+      if (!pw) {
+        if (!asks) return idle(url);
+        if (!await LOCK.ask(why)) return json({error: "合言葉を入れていないので、始めていません"}, 401);
+      }
       const used = pw;
-      const res = await rawFetch(SERVER + url, {...opt, headers: {...(opt.headers || {}), Authorization: "Bearer " + pw}});
-      if (res.status !== 401 && res.status !== 429) return res;
+      const res = await rawFetch(SERVER + url, {...opt, headers: {...(opt.headers || {}), Authorization: "Bearer " + used}});
+      if (res.status !== 401) return res;
       const j = await res.clone().json().catch(() => ({}));
       if (!j.need_password) return res;
-      if (used === pw) await askPassword(j.error || "合言葉が違います");
+      why = j.error || "合言葉が違います";
+      if (used === pw) forget();   // サーバーの合言葉が変わった
     }
   };
 }
@@ -1580,6 +1611,12 @@ function renderList() {
   $("countText").textContent = `${kind === "bgm" ? "BGM" : "歌"} 保存済み ${gs.length}曲`;
   const ul = $("list");
   ul.innerHTML = "";
+  if (LOCK.on()) {   // サーバー版で、まだ合言葉を入れていない
+    $("countText").textContent = "保存した曲は、合言葉を入れると出ます";
+    const li = document.createElement("li"), b = document.createElement("button");
+    b.type = "button"; b.className = "btn-sub"; b.textContent = "合言葉を入れる"; b.onclick = () => LOCK.ask();
+    li.appendChild(b); ul.appendChild(li); return;
+  }
   if (status.running && runKind() === kind) {   // BGM を作っている間、歌の一覧には出さない（逆も同じ）
     const li = document.createElement("li");
     li.className = "rounded-[10px] px-4 py-3 cursor-pointer transition-colors duration-200 border border-dashed border-white/30 " + (view === "progress" ? "bg-secondary" : "bg-white/5 md:hover:bg-white/10");
